@@ -22,7 +22,7 @@ algorithms, selection, hover tooltips, context menus, and full pan/zoom controls
 
 | Spring Embedder | Circular | Hierarchical | Distance |
 | --- | --- | --- | --- |
-| ![Spring Embedder layout](docs/screenshots/spring-embedder.png) | ![Circular layout](docs/screenshots/circular.png) | ![Hierarchical layout](docs/screenshots/hierarchical.png) | ![Distance layout](docs/screenshots/distance.png) |
+| ![Spring Embedder layout](doc/screenshots/spring-embedder.png) | ![Circular layout](doc/screenshots/circular.png) | ![Hierarchical layout](doc/screenshots/hierarchical.png) | ![Distance layout](doc/screenshots/distance.png) |
 
 ## Getting Started
 

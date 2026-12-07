@@ -12,7 +12,7 @@
 
 - **Spring Embedder layout rewrite**: Reworked the Fruchterman–Reingold simulation with degree-aware edge attraction, connected-node repulsion falloff, temperature-scaled force limits, and exponential cooling for more stable, better-spread layouts.
 - **Deterministic layouts**: The spring embedder now seeds its RNG (`Random(42)`), so identical inputs produce identical layouts — useful for tests, screenshots, and reproducible demos.
-- **Documentation overhaul**: README rewritten with a feature list, per-algorithm screenshots (`docs/screenshots/`), usage examples, and a live demo link.
+- **Documentation overhaul**: README rewritten with a feature list, per-algorithm screenshots (`doc/screenshots/`), usage examples, and a live demo link.
 - **Screenshot tooling**: Added `example/lib/screenshot_main.dart` for capturing layout screenshots used in the docs.
 
 ### Improvements
