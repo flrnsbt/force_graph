@@ -1,3 +1,7 @@
+## 0.7.2
+
+- Restrict isolate_manager and material_ui to specific major/minor version ranges to prevent breaking changes during automated updates.
+
 ## 0.7.1
 
 - Readjusted too large package dependencies constraints 

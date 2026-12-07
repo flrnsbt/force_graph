@@ -1,6 +1,6 @@
 name: force_graph
 description: "Forge2D based force directed graph with multiple graph layout algorithms (Spring Embedder, Distance, Hierarchical, Circular) and realistic physics."
-version: 0.7.1
+version: 0.7.2
 repository: https://github.com/flrnsbt/force_graph
 homepage: https://pub.dev/packages/force_graph
 documentation: https://raw.githubusercontent.com/flrnsbt/force_graph/refs/heads/main/README.md
@@ -17,8 +17,8 @@ dependencies:
   flutter:
     sdk: flutter
   forge2d: ">=0.14.0 <0.15.0"
-  isolate_manager: ">=6.0.0"
-  material_ui: ">=0.0.1"
+  isolate_manager: ">=6.0.0 <7.0.0"
+  material_ui: ">=0.0.1 <1.13.0"
 
 dev_dependencies:
   flutter_lints: ^5.0.0
