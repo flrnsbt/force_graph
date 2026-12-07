@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:force_graph/force_graph.dart';
 
 class GraphDataset {
@@ -54,7 +54,11 @@ class ExampleDatasets {
     description:
         'Interconnected concepts in Artificial Intelligence & Machine Learning',
     icon: Icons.hub_rounded,
-    defaultBuilder: () => SpringEmbedderGraphBuilder(iterations: 400),
+    defaultBuilder: () => SpringEmbedderGraphBuilder(
+      iterations: 800,
+      repulsion: 12,
+      attraction: 10,
+    ),
     generator: () {
       final categories = <String, Color>{
         'Core AI': const Color(0xFF6366F1), // Indigo
@@ -460,7 +464,7 @@ class ExampleDatasets {
               similarity: 0.65,
               weight: 2.0,
               directed: true,
-              label: '^0.6.0',
+              label: '^0.7.0',
               style: GraphComponentStyle.from(
                 color: appColor.withValues(alpha: 0.6),
               ),
@@ -920,7 +924,11 @@ class ExampleDatasets {
     description:
         'Dynamic sandbox for editing, adding nodes, and tuning physics',
     icon: Icons.games_rounded,
-    defaultBuilder: () => SpringEmbedderGraphBuilder(iterations: 400),
+    defaultBuilder: () => SpringEmbedderGraphBuilder(
+      iterations: 800,
+      repulsion: 12,
+      attraction: 10,
+    ),
     generator: () => generatePlaygroundNodes(count: 18),
   );
 

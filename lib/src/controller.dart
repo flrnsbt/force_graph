@@ -6,7 +6,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:force_graph/src/data.dart';
@@ -14,12 +14,39 @@ import 'package:force_graph/src/extension.dart';
 import 'package:force_graph/src/graph_builder/graph_builder.dart';
 import 'package:forge2d/forge2d.dart';
 
+/// Controls a [ForceGraphWidget]'s physics world, layout, selection, hover
+/// state, and viewport.
+///
+/// Create one per graph, pass [nodes] for the initial data set, then either
+/// let the default [SpringEmbedderGraphBuilder] compute positions or supply
+/// a custom [graphBuilder] (e.g. [CircularGraphBuilder],
+/// [HierarchicalGraphBuilder], [DistanceGraphBuilder]).
+///
+/// The controller is a [ChangeNotifier]; the widget listens to it and
+/// repaints every simulation step. Use [loadDataFrom] to replace the data,
+/// [addNode]/[addEdge] for incremental updates, and the selection/hover
+/// listener registries for callbacks.
 class ForceGraphController extends ChangeNotifier {
+  /// Controls pan/zoom of the graph viewport. See [ViewportController].
   final ViewportController viewportController;
 
   final List<ForceGraphNodeData> _rawData = [];
 
-  final bool enableNodesAutoMove;
+  bool _enableNodesAutoMove;
+
+  /// Whether experimental auto-move (random drift impulses) is enabled.
+  bool get enableNodesAutoMove => _enableNodesAutoMove;
+
+  set enableNodesAutoMove(bool value) {
+    if (_enableNodesAutoMove != value) {
+      _enableNodesAutoMove = value;
+      for (final node in _nodes.values) {
+        node.enableAutoMove = value;
+      }
+      notifyListeners();
+    }
+  }
+
   final bool animateBorders;
   final bool animateBorderOnlyIfSelected;
   final Duration animateBordersDuration;
@@ -64,6 +91,26 @@ class ForceGraphController extends ChangeNotifier {
 
   NodeLabelVisibility nodeLabelVisibility;
 
+  /// Creates a controller.
+  ///
+  /// [nodes] is the initial data set. Layout and viewport parameters
+  /// ([scale], [minZoom], [maxZoom], [initialZoom]) tune the initial view;
+  /// [graphBuilder] selects the layout algorithm (defaults to
+  /// [SpringEmbedderGraphBuilder]).
+  ///
+  /// Interaction flags: [enableSelection] (tap/drag selection),
+  /// [staticNodes] (all nodes pinned), [enableNodesAutoMove] (experimental
+  /// drift), [uniformEdgeWeight] (ignore per-edge weight when drawing),
+  /// [removeNodeCascade] (remove orphaned neighbors recursively).
+  ///
+  /// Appearance: [nodeLabelVisibility], [edgeHighlightColor],
+  /// [nodeHiddenOpacity]/[edgeHiddenOpacity] (dimmed alpha when another
+  /// node is selected), [animateBorders]/[animateBorderOnlyIfSelected]/
+  /// [animateBordersDuration] (animated selection rings).
+  ///
+  /// Physics: [nodeLinearDamping], [nodeDragDamping], [nodeDragMaxForce],
+  /// [nodeMinimumSpacing] (extra collision radius), [jointDamping],
+  /// [jointFrequency] (spring stiffness of edges).
   ForceGraphController({
     bool graphBuilderDebugLogs = kDebugMode,
     this.enableSelection = true,
@@ -77,7 +124,7 @@ class ForceGraphController extends ChangeNotifier {
     this.nodeMinimumSpacing = 0,
     this.removeNodeCascade = true,
     List<ForceGraphNodeData> nodes = const [],
-    this.enableNodesAutoMove = false, // experimental
+    bool enableNodesAutoMove = false, // experimental
     this.maxSelection = 1,
     this.jointDamping = 1,
     this.jointFrequency = 1,
@@ -97,6 +144,7 @@ class ForceGraphController extends ChangeNotifier {
     double maxZoom = 2,
     double? initialZoom,
   }) : _edgeHighlightColor = edgeHighlightColor ?? edgeHightlightColor,
+       _enableNodesAutoMove = enableNodesAutoMove,
        viewportController = ViewportController(
          zoom: initialZoom,
          scale: scale,
@@ -119,8 +167,14 @@ class ForceGraphController extends ChangeNotifier {
     }
   }
 
+  /// Maximum number of simultaneously selectable nodes. `null` for
+  /// unlimited. Defaults to 1.
   int? maxSelection = 1;
 
+  /// Re-centers the viewport on the graph's bounding box.
+  ///
+  /// When [adjustZoom] is true the zoom is also fitted so the whole graph
+  /// occupies ~85% of the canvas.
   void recenter([bool adjustZoom = true]) {
     double minX = double.maxFinite;
     double minY = double.maxFinite;
@@ -185,24 +239,13 @@ class ForceGraphController extends ChangeNotifier {
 
   void initWorld(TickerProvider vsync) {
     disposeTicker();
-    _elapsedMs = 0;
+    _elapsedMicros = 0;
 
     scheduleMicrotask(() {
+      if (_disposed) return;
       if (vsync is State && !(vsync as State).mounted) return;
 
       final newTicker = vsync.createTicker(_stepWorld);
-      // if (_ticker == null) {
-      //   _ticker = newTicker;
-      // } else {
-      //   try {
-      //     if (_ticker!.isActive) {
-      //       _ticker!.stop(canceled: true);
-      //     }
-      //     _ticker!.absorbTicker(newTicker);
-      //   } catch (e) {
-      //     _ticker = newTicker;
-      //   }
-      // }
       _ticker = newTicker;
 
       if (isReady) {
@@ -217,13 +260,18 @@ class ForceGraphController extends ChangeNotifier {
     }
   }
 
-  int _elapsedMs = 0;
+  int _elapsedMicros = 0;
+  bool _disposed = false;
+  int _initGeneration = 0;
 
   bool _isReady = false;
 
+  /// Whether the initial data has been loaded and the graph is interactive.
   bool get isReady => _isReady;
 
   bool _isLoading = false;
+
+  /// Whether a layout/load is currently in progress.
   bool get isLoading => _isLoading;
 
   void _isReadyCallback() {
@@ -231,11 +279,14 @@ class ForceGraphController extends ChangeNotifier {
   }
 
   void _stepWorld(Duration elapsed) {
-    if (!viewportController.hasSize) return;
+    if (_disposed || !viewportController.hasSize) return;
 
     final newElapsed = elapsed.inMicroseconds;
-    final dt = (newElapsed - _elapsedMs) / Duration.microsecondsPerSecond;
-    _elapsedMs = newElapsed;
+    final rawDt =
+        (newElapsed - _elapsedMicros) / Duration.microsecondsPerSecond;
+    _elapsedMicros = newElapsed;
+    // Guard against negative dt on ticker restart or large spikes after pause.
+    final dt = rawDt <= 0 ? (1.0 / 60.0) : min(rawDt, 0.1);
 
     world.stepDt(dt);
     viewportController.update(dt);
@@ -261,20 +312,26 @@ class ForceGraphController extends ChangeNotifier {
   }
 
   void stopNodesAutoMove() {
-    if (!enableNodesAutoMove) return;
+    _enableNodesAutoMove = false;
     for (final node in _nodes.values) {
       node.enableAutoMove = false;
     }
+    notifyListeners();
   }
 
+  /// Selects [nodeID] and, unless [animateToCenter] is false, animates the
+  /// viewport so the node moves to the screen center.
   void selectNode(String nodeID, {bool animateToCenter = true}) {
-    final node = _nodes[nodeID]!;
+    final node = getNode(nodeID);
     node.selected = true;
     if (animateToCenter) {
       node._animateCenter();
     }
   }
 
+  /// Pans the viewport so [nodeID] is centered and optionally zooms to
+  /// [zoom] (defaults to the midpoint of the zoom range). Zoom only
+  /// increases unless [force] is true.
   Future<void> zoomOnNode(
     String nodeID, {
     double? zoom,
@@ -284,7 +341,7 @@ class ForceGraphController extends ChangeNotifier {
     Duration? animationDuration,
   }) async {
     zoom ??= (viewportController.maxZoom + viewportController.minZoom) / 2;
-    final node = _nodes[nodeID]!;
+    final node = getNode(nodeID);
     final pos =
         node.position.toOffset() *
         viewportController.zoom *
@@ -301,55 +358,67 @@ class ForceGraphController extends ChangeNotifier {
     }
   }
 
+  /// Deselects [nodeID].
   void unselectNode(String nodeID) {
-    final node = _nodes[nodeID]!;
+    final node = getNode(nodeID);
     node.selected = false;
   }
 
+  /// Toggles the selection state of [nodeID], animating to center when the
+  /// node becomes selected (unless [animateToCenterOnSelect] is false).
   void toggleSelectNode(String nodeID, {bool animateToCenterOnSelect = true}) {
-    final node = _nodes[nodeID]!;
+    final node = getNode(nodeID);
     node.selected = !node.selected;
     if (animateToCenterOnSelect && node.selected) {
       node._animateCenter();
     }
   }
 
+  /// Selects every node in [nodeIDs] without animating.
   void selectNodes(Iterable<String> nodeIDs) {
     for (final nodeID in nodeIDs) {
       selectNode(nodeID, animateToCenter: false);
     }
   }
 
+  /// Toggles the selection state of every node in [nodeIDs] without
+  /// animating.
   void toggleSelectNodes(Iterable<String> nodeIDs) {
     for (final nodeID in nodeIDs) {
       toggleSelectNode(nodeID, animateToCenterOnSelect: false);
     }
   }
 
+  /// Deselects every node in [nodeIDs].
   void unselectNodes(Iterable<String> nodeIDs) {
     for (final nodeID in nodeIDs) {
-      final node = _nodes[nodeID]!;
+      final node = getNode(nodeID);
       node.selected = false;
     }
   }
 
+  /// Selects every node in the graph.
   void selectAllNodes() {
     for (final node in _nodes.values) {
       node.selected = true;
     }
   }
 
+  /// Deselects every node in the graph.
   void unselectAllNodes() {
     for (final node in _nodes.values) {
       node.selected = false;
     }
   }
 
+  /// Animates the viewport so [nodeID] moves to the screen center.
   void focusNode(String nodeID) {
-    final node = _nodes[nodeID]!;
+    final node = getNode(nodeID);
     node._animateCenter();
   }
 
+  /// Returns the node with [nodeID]. Throws if no such node exists; use
+  /// [getNodeOrNull] for a nullable variant.
   ForceGraphNode getNode(String nodeID) {
     final node = getNodeOrNull(nodeID);
     if (node == null) {
@@ -358,10 +427,21 @@ class ForceGraphController extends ChangeNotifier {
     return node;
   }
 
+  /// Returns the node with [nodeID], or `null` if it does not exist.
   ForceGraphNode? getNodeOrNull(String nodeID) {
     return _nodes[nodeID];
   }
 
+  /// Removes [nodeID] and its edges from the graph.
+  ///
+  /// When [removeNodeCascade] is enabled (the default), neighboring nodes
+  /// left without any edges are removed recursively. Otherwise, each
+  /// orphaned neighbor is re-connected to its closest remaining neighbor
+  /// with a new edge whose similarity is the product of the two removed
+  /// edges' similarities.
+  ///
+  /// Returns the IDs of all removed nodes. Throws if the node does not
+  /// exist or is not [ForceGraphNodeData.removable].
   Set<String> removeNode(String nodeID) {
     final node = _nodes[nodeID];
     if (node == null) {
@@ -373,81 +453,150 @@ class ForceGraphController extends ChangeNotifier {
     }
     final removedNodeIDs = <String>{};
 
-    _nodes.remove(nodeID);
     final body = node.body;
-    final connectedNodes = <ForceGraphNode>{};
-    final edges = <int, ForceGraphEdgeData>{};
-    for (final edge in node.body.joints) {
-      final otherBody = edge.otherBody(body);
-      final otherBodyID = (otherBody.userData as ForceGraphNodeData).iD;
-      connectedNodes.add(_nodes[otherBodyID]!);
-      final int edgeID = ForceGraphEdgeData.getID(nodeID, otherBodyID);
-      edges[edgeID] = _joints[edgeID]!.data;
+    if (_mouseJoint != null && _mouseJoint!.bodyB == body) {
+      stopDragging();
     }
 
-    try {
-      world.destroyBody(body);
-      if (node.selected) {
-        node.selected = false;
+    final connectedNodes = <ForceGraphNode>{};
+    final edges = <int, ForceGraphEdgeData>{};
+    for (final joint in List.of(node.body.joints)) {
+      final otherBody = joint.otherBody(body);
+      final otherUserData = otherBody.userData;
+      if (otherUserData is! ForceGraphNodeData) continue;
+      final otherNode = _nodes[otherUserData.iD];
+      if (otherNode == null) continue;
+      connectedNodes.add(otherNode);
+      final int edgeID = ForceGraphEdgeData.getID(nodeID, otherUserData.iD);
+      final existingEdge = _joints[edgeID];
+      if (existingEdge != null) {
+        edges[edgeID] = existingEdge.data;
       }
-      removedNodeIDs.add(nodeID);
-      final connectableNodes = [
-        for (final node in connectedNodes)
-          if (node.body.joints.isNotEmpty) node,
-      ];
+    }
 
-      for (final node in connectedNodes) {
-        if (node.body.joints.isEmpty) {
-          if (removeNodeCascade) {
-            removedNodeIDs.addAll(removeNode(node.iD));
-          } else {
-            final oldEdge = edges[ForceGraphEdgeData.getID(nodeID, node.iD)]!;
-            final closestNode = _getClosestNode(node, connectableNodes);
-            if (closestNode != null) {
-              final jointDef = DistanceJointDef()
-                ..initialize(
-                  node.body,
-                  closestNode.body,
-                  node.body.position,
-                  closestNode.position,
-                )
-                ..frequencyHz = jointFrequency
-                ..dampingRatio = jointDamping;
-              final oldClosestNodeEdge =
-                  edges[ForceGraphEdgeData.getID(nodeID, closestNode.iD)]!;
-              final double similarity =
-                  oldEdge.similarity * oldClosestNodeEdge.similarity;
-              final weight = min(oldEdge.weight, oldClosestNodeEdge.weight);
-              final style = oldEdge.style;
-              final joint = DistanceJoint(jointDef);
-              final data = ForceGraphEdgeData(
-                node.iD,
-                closestNode.iD,
-                similarity,
-                weight,
-                style,
-              );
-              final edge = ForceGraphEdge(joint, data, this);
-              _joints[data.iD] = edge;
+    if ($_hoveredNodeID == nodeID) {
+      hoverNode(null, programatical: true);
+    }
+    if ($_hoveredEdgeID != null && edges.containsKey($_hoveredEdgeID)) {
+      hoverEdge(null, programatical: true);
+    }
 
-              world.createJoint(joint);
-            } else {
-              if (node.data.removable) {
-                try {
-                  world.destroyBody(node.body);
-                  if (node.selected) {
-                    node.selected = false;
-                  }
-                  removedNodeIDs.add(node.iD);
-                } catch (_) {}
-              }
-            }
+    _nodes.remove(nodeID);
+    _removeRawNodeData(nodeID);
+
+    world.destroyBody(body);
+    if (node.selected) {
+      node.selected = false;
+    }
+    removedNodeIDs.add(nodeID);
+
+    final connectableNodes = [
+      for (final neighbor in connectedNodes)
+        if (neighbor.body.joints.isNotEmpty) neighbor,
+    ];
+
+    for (final neighbor in connectedNodes) {
+      if (!_nodes.containsKey(neighbor.iD) || neighbor.body.joints.isNotEmpty) {
+        continue;
+      }
+      if (removeNodeCascade) {
+        if (neighbor.data.removable) {
+          removedNodeIDs.addAll(removeNode(neighbor.iD));
+        }
+      } else {
+        final oldEdge = edges[ForceGraphEdgeData.getID(nodeID, neighbor.iD)];
+        final closestNode = _getClosestNode(neighbor, connectableNodes);
+        if (closestNode != null && oldEdge != null) {
+          final jointDef = DistanceJointDef()
+            ..initialize(
+              neighbor.body,
+              closestNode.body,
+              neighbor.body.position,
+              closestNode.position,
+            )
+            ..frequencyHz = jointFrequency
+            ..dampingRatio = jointDamping;
+          final oldClosestNodeEdge =
+              edges[ForceGraphEdgeData.getID(nodeID, closestNode.iD)];
+          final double similarity = oldClosestNodeEdge != null
+              ? oldEdge.similarity * oldClosestNodeEdge.similarity
+              : oldEdge.similarity;
+          final weight = oldClosestNodeEdge != null
+              ? min(oldEdge.weight, oldClosestNodeEdge.weight)
+              : oldEdge.weight;
+          final data = oldEdge.copyWith(
+            source: neighbor.iD,
+            target: closestNode.iD,
+            similarity: similarity,
+            weight: weight,
+          );
+          jointDef.userData = data;
+          final joint = DistanceJoint(jointDef);
+          final edge = ForceGraphEdge(joint, data, this);
+          _joints[data.iD] = edge;
+          world.createJoint(joint);
+          _appendEdgeToNodeData(neighbor, data);
+        } else if (neighbor.data.removable) {
+          if ($_hoveredNodeID == neighbor.iD) {
+            hoverNode(null, programatical: true);
           }
+          _nodes.remove(neighbor.iD);
+          _removeRawNodeData(neighbor.iD);
+          try {
+            world.destroyBody(neighbor.body);
+          } catch (_) {}
+          if (neighbor.selected) {
+            neighbor.selected = false;
+          }
+          removedNodeIDs.add(neighbor.iD);
         }
       }
-    } catch (_) {}
+    }
 
+    notifyListeners();
     return removedNodeIDs;
+  }
+
+  void _removeRawNodeData(String nodeID) {
+    _rawData.removeWhere((n) => n.iD == nodeID);
+    for (int i = 0; i < _rawData.length; i++) {
+      final n = _rawData[i];
+      if (n.edges.any((e) => e.source == nodeID || e.target == nodeID)) {
+        final filtered = n.edges
+            .where((e) => e.source != nodeID && e.target != nodeID)
+            .toList();
+        _rawData[i] = n.copyWith(edges: filtered);
+      }
+    }
+  }
+
+  void _appendEdgeToNodeData(
+    ForceGraphNode nodeA,
+    ForceGraphEdgeData edgeData,
+  ) {
+    final edgeID = edgeData.iD;
+    if (!nodeA.data.edges.any((e) => e.iD == edgeID)) {
+      try {
+        nodeA.data.edges.add(edgeData);
+      } on UnsupportedError {
+        nodeA.body.userData = nodeA.data.copyWith(
+          edges: [...nodeA.data.edges, edgeData],
+        );
+      }
+    }
+    final rawIdx = _rawData.indexWhere((n) => n.iD == edgeData.source);
+    if (rawIdx != -1) {
+      final rawNode = _rawData[rawIdx];
+      if (!rawNode.edges.any((e) => e.iD == edgeID)) {
+        try {
+          rawNode.edges.add(edgeData);
+        } on UnsupportedError {
+          _rawData[rawIdx] = rawNode.copyWith(
+            edges: [...rawNode.edges, edgeData],
+          );
+        }
+      }
+    }
   }
 
   ForceGraphNode? _getClosestNode(
@@ -468,10 +617,14 @@ class ForceGraphController extends ChangeNotifier {
   }
 
   Future<void> _init({bool notifyReadyStatusChange = true}) async {
+    if (_disposed) return;
+    final generation = ++_initGeneration;
+    final currentCompleter = _completer;
     try {
       clear();
       _error = null;
       _ticker?.stop();
+      _elapsedMicros = 0;
       _loadingProgressStep = 0;
       _loadingTotalStep = _graphBuilder.totalStep;
 
@@ -480,51 +633,64 @@ class ForceGraphController extends ChangeNotifier {
         for (final d in _rawData) {
           data.add(d.deepCopy());
         }
-        if (!_graphBuilder.hasMinDistance) {
-          final nodeBiggestRadius = _getNodeBiggestRadius(data);
-          _graphBuilder.minDistance = max(85.0, nodeBiggestRadius * 3.5);
-        }
         _isReady = false;
         _isLoading = true;
         if (notifyReadyStatusChange) {
           notifyListeners();
         }
         final processedNodes = await _performLayout(data);
+        if (_disposed || generation != _initGeneration) return;
         await _loadData(processedNodes);
+        if (_disposed || generation != _initGeneration) return;
         _startTicker();
       } else {
         _isReady = true;
         _startTicker();
       }
-      if (_completer != null && _completer!.isCompleted == false) {
-        _completer!.complete();
+      if (currentCompleter != null && !currentCompleter.isCompleted) {
+        currentCompleter.complete();
       }
     } catch (e) {
+      if (_disposed || generation != _initGeneration) return;
       _error = e;
-      if (_completer != null && _completer!.isCompleted == false) {
-        _completer!.completeError(e);
+      if (currentCompleter != null && !currentCompleter.isCompleted) {
+        currentCompleter.completeError(e);
       }
     } finally {
-      _isLoading = false;
-      notifyListeners();
+      if (!_disposed && generation == _initGeneration) {
+        _isLoading = false;
+        notifyListeners();
+      }
     }
   }
 
+  /// The error that occurred during the last [loadDataFrom]/layout, if any.
   Object? _error;
   Object? get error => _error;
 
   int _loadingProgressStep = 0;
+
+  /// Last completed layout step reported by the graph builder.
   int get loadingProgressStep => _loadingProgressStep;
 
   int? _loadingTotalStep = 0;
+
+  /// Total number of layout steps reported by the graph builder, or `null`
+  /// when the builder does not report progress.
   int? get loadingTotalStep => _loadingTotalStep;
 
+  /// Fractional loading progress in `[0, 1]`, or `null` when the builder
+  /// does not report progress.
   double? get loadingProgress {
     if (_loadingTotalStep == null) return null;
     return _loadingProgressStep / _loadingTotalStep!;
   }
 
+  /// Re-runs the layout with the current data and builder.
   Future<void> reload() {
+    if (!viewportController.hasSize) {
+      return Future.value();
+    }
     return _init();
   }
 
@@ -552,18 +718,14 @@ class ForceGraphController extends ChangeNotifier {
 
   ForceGraphEdge? findJointAt(Vector2? mouseWorldPosition) {
     if (mouseWorldPosition == null) return null;
+    final zoomScale = viewportController.scale * viewportController.zoom;
+    final thickness = zoomScale > 0 ? (7.5 / zoomScale) : 7.5;
     for (final j in joints) {
       final anchorA = j.joint.anchorA;
       final anchorB = j.joint.anchorB;
 
-      final delta = anchorB - anchorA;
-
       final start = anchorA;
       final end = anchorB;
-
-      final perp = Vector2(-delta.y, delta.x)..normalize();
-      final thickness = 0.75 / viewportController.zoom;
-      perp.scale(thickness);
 
       if (_pointNearLine(mouseWorldPosition, start, end, thickness)) {
         return j;
@@ -576,6 +738,7 @@ class ForceGraphController extends ChangeNotifier {
     final ap = p - a;
     final ab = b - a;
     final abLen = ab.length;
+    if (abLen <= 0) return false;
     final proj = ap.dot(ab) / abLen;
     if (proj < 0 || proj > abLen) return false;
 
@@ -584,14 +747,18 @@ class ForceGraphController extends ChangeNotifier {
     return dist <= maxDist;
   }
 
+  /// The underlying Forge2D physics world. Advanced users can attach custom
+  /// bodies, joints or listeners.
   final World world = World(Vector2.zero());
 
   final Map<String, ForceGraphNode> _nodes = {};
   final Map<int, ForceGraphEdge> _joints = {};
 
+  /// All nodes currently in the graph.
   UnmodifiableListView<ForceGraphNode> get nodes =>
       UnmodifiableListView(_nodes.values);
 
+  /// All edges (physics joints) currently in the graph.
   UnmodifiableListView<ForceGraphEdge> get joints =>
       UnmodifiableListView(_joints.values);
 
@@ -671,69 +838,88 @@ class ForceGraphController extends ChangeNotifier {
     }
   }
 
+  /// Registers [onHover], invoked when the hovered node or edge changes.
+  /// [programatical] is true when the change came from an API call rather
+  /// than the pointer.
   void addOnHoverListener(
     void Function(ForceGraphNode? node, bool programatical) onHover,
   ) {
     __onHovereds.add(onHover);
   }
 
+  /// Registers [onSecondaryTap], invoked on right-click/tap on empty canvas.
+  /// The argument is the tap position in screen coordinates.
   void addOnSecondaryTapListener(void Function(Offset offset) onSecondaryTap) {
     __onSecondaryTaps.add(onSecondaryTap);
   }
 
+  /// Removes a listener previously registered with
+  /// [addOnSecondaryTapListener].
   void removeOnSecondaryTapListener(
     void Function(Offset offset) onSecondaryTap,
   ) {
     __onSecondaryTaps.remove(onSecondaryTap);
   }
 
+  /// Registers [onSecondaryTap], invoked on right-click/tap on a node. The
+  /// arguments are the node and the tap position in screen coordinates.
   void addNodeOnSecondaryTapListener(
     void Function(ForceGraphNode, Offset) onSecondaryTap,
   ) {
     __onNodeSecondaryTaps.add(onSecondaryTap);
   }
 
+  /// Removes a listener previously registered with
+  /// [addNodeOnSecondaryTapListener].
   void removeNodeOnSecondaryTapListener(
     void Function(ForceGraphNode, Offset) onSecondaryTap,
   ) {
     __onNodeSecondaryTaps.remove(onSecondaryTap);
   }
 
+  /// Removes a listener previously registered with [addOnHoverListener].
   void removeOnHoverListener(
     void Function(ForceGraphNode? node, bool programatical) onHover,
   ) {
     __onHovereds.remove(onHover);
   }
 
+  /// Registers [onSelectionChanged], invoked with the full list of selected
+  /// nodes whenever the selection changes.
   void addOnSelectionChangedListener(
     void Function(List<ForceGraphNode>) onSelectionChanged,
   ) {
     __onSelectionChangeds.add(onSelectionChanged);
   }
 
+  /// Removes a listener previously registered with
+  /// [addOnSelectionChangedListener].
   void removeOnSelectionChangedListener(
     void Function(List<ForceGraphNode>) onSelectionChanged,
   ) {
     __onSelectionChangeds.remove(onSelectionChanged);
   }
 
+  /// Registers [onTap], invoked when a node is tapped.
   void addOnTapListener(void Function(ForceGraphNode) onTap) {
     __onTaps.add(onTap);
   }
 
+  /// Removes a listener previously registered with [addOnTapListener].
   void removeOnTapListener(void Function(ForceGraphNode) onTap) {
     __onTaps.remove(onTap);
   }
 
-  /// Clears all the data in the graph controller. This is useful for when
-  /// the data is changed and the graph needs to be rebuilt.
-  ///
-  /// This will remove all the bodies from the world, clear the node and joint
-  /// maps, and reset the selected node ids and the on hover and on selection
-  /// changed listeners.
+  /// Clears all node/edge data, selection and hover state and notifies
+  /// listeners. Listener registrations are kept; see [dispose] to remove
+  /// them.
   void clear({bool notify = true}) {
     _hoverDebounceTimer?.cancel();
     _isHovering = false;
+    $_hoveredNodeID = null;
+    $_hoveredEdgeID = null;
+    stopDragging();
+    stopSelecting();
     for (final node in _nodes.values) {
       try {
         world.destroyBody(node.body);
@@ -750,6 +936,12 @@ class ForceGraphController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
+    _initGeneration++;
+    if (_completer != null && !_completer!.isCompleted) {
+      _completer!.complete();
+      _completer = null;
+    }
     disposeTicker();
     _scheduleAutoMove?.cancel();
     _hoverDebounceTimer?.cancel();
@@ -765,6 +957,11 @@ class ForceGraphController extends ChangeNotifier {
 
   Completer<void>? _completer;
 
+  /// Replaces the graph data and re-runs the layout.
+  ///
+  /// The returned future completes when the new layout has been computed and
+  /// all nodes/edges have been created. Pass [graphBuilder] to switch layout
+  /// algorithms for this load.
   Future<void> loadDataFrom(
     List<ForceGraphNodeData> nodes, {
     bool notifyReadyStatusChange = true,
@@ -776,15 +973,25 @@ class ForceGraphController extends ChangeNotifier {
     }
     _rawData.clear();
     _rawData.addAll(nodes);
-    _completer = Completer();
+    if (_completer != null && !_completer!.isCompleted) {
+      _completer!.complete();
+    }
+    final completer = Completer<void>();
+    _completer = completer;
     if (viewportController.hasSize) {
       _init(notifyReadyStatusChange: notifyReadyStatusChange);
     }
-    return _completer!.future.whenComplete(() => _completer = null);
+    return completer.future.whenComplete(() {
+      if (identical(_completer, completer)) {
+        _completer = null;
+      }
+    });
   }
 
   ForceDirectedGraphBuilder _graphBuilder;
 
+  /// The layout algorithm used to compute node positions. Setting a new
+  /// builder triggers a full [reload].
   ForceDirectedGraphBuilder get graphBuilder => _graphBuilder;
 
   set graphBuilder(ForceDirectedGraphBuilder value) {
@@ -795,12 +1002,18 @@ class ForceGraphController extends ChangeNotifier {
     }
   }
 
+  /// Opacity applied to nodes not connected to the current selection.
+  /// `null` defaults to 0.8.
   double? nodeHiddenOpacity;
 
+  /// Opacity multiplier applied to edges not connected to the current
+  /// selection. `null` defaults to 0.5.
   double? edgeHiddenOpacity;
 
   Color? _edgeHighlightColor;
 
+  /// Color used for edges connected to the current selection. Falls back to
+  /// [edgeHightlightColor] (legacy spelling) when unset.
   Color? get edgeHighlightColor => _edgeHighlightColor ?? edgeHightlightColor;
 
   set edgeHighlightColor(Color? value) {
@@ -809,9 +1022,17 @@ class ForceGraphController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Legacy spelling of [edgeHighlightColor], kept for backwards
+  /// compatibility. Setting [edgeHighlightColor] also updates this field.
   Color? edgeHightlightColor;
 
-  /// Dynamically add a node to the graph at runtime.
+  /// Dynamically adds [nodeData] to the graph without re-running the full
+  /// layout. The node is placed at [position] (world coordinates), or at the
+  /// current viewport center when omitted. Edges referencing already-loaded
+  /// nodes are created immediately; pass `select: true` to select it.
+  ///
+  /// The node is also appended to the raw data, so it survives [reload].
+  /// Throws [ArgumentError] if a node with the same ID already exists.
   ForceGraphNode addNode(
     ForceGraphNodeData nodeData, {
     Vector2? position,
@@ -836,6 +1057,12 @@ class ForceGraphController extends ChangeNotifier {
     );
     _nodes[nodeData.iD] = node;
 
+    if (nodeMinimumSpacing != null && nodeMinimumSpacing! > 0) {
+      node.body.createFixtureFromShape(
+        CircleShape(radius: node.radius + nodeMinimumSpacing!),
+      );
+    }
+
     for (final edgeData in nodeData.edges) {
       if (_nodes.containsKey(edgeData.target)) {
         try {
@@ -851,7 +1078,10 @@ class ForceGraphController extends ChangeNotifier {
     return node;
   }
 
-  /// Dynamically add an edge between two existing nodes.
+  /// Dynamically adds an edge between two existing nodes.
+  ///
+  /// Returns `null` for self-loops or when either endpoint is missing.
+  /// Returns the existing edge when one already connects the pair.
   ForceGraphEdge? addEdge(ForceGraphEdgeData edgeData) {
     if (edgeData.source == edgeData.target) return null;
     final nodeA = _nodes[edgeData.source];
@@ -872,9 +1102,7 @@ class ForceGraphController extends ChangeNotifier {
     _joints[edgeID] = edge;
     world.createJoint(joint);
 
-    if (!nodeA.data.edges.any((e) => e.iD == edgeID)) {
-      nodeA.data.edges.add(edgeData);
-    }
+    _appendEdgeToNodeData(nodeA, edgeData);
     notifyListeners();
     return edge;
   }
@@ -911,6 +1139,7 @@ class ForceGraphController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Nodes currently selected, in selection order.
   List<ForceGraphNode> get selectedNodes {
     return [for (final id in _selectedNodeIds) _nodes[id]!];
   }
@@ -946,6 +1175,9 @@ class ForceGraphController extends ChangeNotifier {
         }
         final (nodeA, nodeB) = _getBodyPair(edge);
 
+        final edgeID = edge.iD;
+        if (_joints.containsKey(edgeID)) continue;
+
         final jointDef = DistanceJointDef()
           ..initialize(nodeA, nodeB, nodeA.position, nodeB.position)
           ..frequencyHz = jointFrequency
@@ -953,7 +1185,7 @@ class ForceGraphController extends ChangeNotifier {
 
         jointDef.userData = edge;
         final e = ForceGraphEdge(DistanceJoint(jointDef), edge, this);
-        _joints[e.data.iD] = e;
+        _joints[edgeID] = e;
 
         minSpacing = min(minSpacing, e.joint.distance);
         world.createJoint(e.joint);
@@ -962,9 +1194,19 @@ class ForceGraphController extends ChangeNotifier {
       }
     }
     if (nodeMinimumSpacing != 0) {
-      final shape = CircleShape(radius: nodeMinimumSpacing ?? (minSpacing / 2));
-      for (final node in _nodes.values) {
-        node.body.createFixtureFromShape(shape);
+      if (nodeMinimumSpacing != null && nodeMinimumSpacing! > 0) {
+        for (final node in _nodes.values) {
+          node.body.createFixtureFromShape(
+            CircleShape(radius: node.radius + nodeMinimumSpacing!),
+          );
+        }
+      } else if (nodeMinimumSpacing == null &&
+          minSpacing.isFinite &&
+          minSpacing > 0) {
+        final shape = CircleShape(radius: minSpacing / 2);
+        for (final node in _nodes.values) {
+          node.body.createFixtureFromShape(shape);
+        }
       }
     }
   }
@@ -984,10 +1226,11 @@ class ForceGraphController extends ChangeNotifier {
   }
 
   void startNodesAutoMove() {
-    if (!enableNodesAutoMove) return;
+    _enableNodesAutoMove = true;
     for (final node in _nodes.values) {
       node.enableAutoMove = true;
     }
+    notifyListeners();
   }
 
   void stop() {
@@ -1076,6 +1319,7 @@ class ForceGraphController extends ChangeNotifier {
   }
 
   bool _draggedBodyWasStatic = false;
+  double? _scaleStartZoom;
 
   void startDragging(Body body, Vector2 targetWorld) {
     stopDragging();
@@ -1110,12 +1354,20 @@ class ForceGraphController extends ChangeNotifier {
 
   String? $_hoveredNodeID;
 
+  /// The node currently under the pointer (or set programmatically), if any.
   ForceGraphNode? get hoveredNode => _nodes[$_hoveredNodeID];
 
+  /// Whether the pointer is currently over a node or an edge.
   bool get isHovering => $_hoveredNodeID != null || $_hoveredEdgeID != null;
+
+  /// Whether the pointer is over a node.
   bool get isHoveringNode => $_hoveredNodeID != null;
+
+  /// Whether the pointer is over an edge.
   bool get isHoveringEdge => $_hoveredEdgeID != null;
 
+  /// Whether the current hover was caused by the pointer rather than a
+  /// programmatic [hoverNode]/[hoverEdge] call.
   bool get isPhysicallyHoveringNode => isHoveringNode && !_programaticalHover;
 
   bool _programaticalHover = false;
@@ -1127,30 +1379,41 @@ class ForceGraphController extends ChangeNotifier {
   bool get canAutoMove =>
       isHovering && !isDraggingNode && !isPanning && !isSelecting;
 
+  /// Programmatically sets the hovered node.
+  ///
+  /// Pass `null` to clear the node hover. Returns `false` when the hover
+  /// state did not change or [nodeID] does not exist.
   bool hoverNode(
     String? nodeID, {
     bool animateToCenter = false,
     bool programatical = true,
   }) {
     if (nodeID != $_hoveredNodeID) {
-      if ($_hoveredNodeID != null) {
-        final node = _nodes[$_hoveredNodeID]!;
-        node._hovered = false;
-      }
+      final previousNodeId = $_hoveredNodeID;
       if (nodeID != null) {
         final node = _nodes[nodeID];
         if (node == null) {
           return false;
         }
-        _onHover(node, programatical);
-
+        if (previousNodeId != null) {
+          _nodes[previousNodeId]?._hovered = false;
+        }
+        $_hoveredNodeID = nodeID;
+        _programaticalHover = programatical;
         node._hovered = true;
+        _onHover(node, programatical);
         if (animateToCenter) {
           node._animateCenter();
         }
+      } else {
+        if (previousNodeId != null) {
+          _nodes[previousNodeId]?._hovered = false;
+        }
+        $_hoveredNodeID = null;
+        _programaticalHover = programatical;
+        _onHover(null, programatical);
       }
-      _programaticalHover = programatical;
-      $_hoveredNodeID = nodeID;
+      notifyListeners();
       return true;
     }
     return false;
@@ -1158,8 +1421,11 @@ class ForceGraphController extends ChangeNotifier {
 
   int? $_hoveredEdgeID;
 
+  /// The edge currently under the pointer (or set programmatically), if any.
   ForceGraphEdge? get hoveredEdge => _joints[$_hoveredEdgeID];
 
+  /// Programmatically sets the hovered edge. Pass `null` to clear.
+  /// Returns `false` when the hover state did not change.
   bool hoverEdge(int? edgeID, {bool programatical = true}) {
     if (edgeID != $_hoveredEdgeID) {
       if ($_hoveredEdgeID != null) {
@@ -1176,6 +1442,7 @@ class ForceGraphController extends ChangeNotifier {
       }
       _programaticalHover = programatical;
       $_hoveredEdgeID = edgeID;
+      notifyListeners();
       return true;
     }
     return false;
@@ -1197,22 +1464,14 @@ class ForceGraphController extends ChangeNotifier {
 
   Timer? _scheduleAutoMove;
 
-  double _getNodeBiggestRadius(List<ForceGraphNodeData> nodes) {
-    double biggestRadius = 0;
-    for (final node in nodes) {
-      if (node.radius > biggestRadius) {
-        biggestRadius = node.radius;
-      }
-    }
-    return biggestRadius;
-  }
-
+  /// Pauses the physics ticker without disposing it. Resume with [resume].
   void pause() {
     if (_ticker?.isTicking == true) {
       _ticker?.muted = true;
     }
   }
 
+  /// Resumes the physics ticker after [pause].
   void resume() {
     if (_ticker?.muted == true) {
       _ticker?.muted = false;
@@ -1232,6 +1491,7 @@ extension ForceGraphControllerControlsExtension on ForceGraphController {
   void onScaleStart(ScaleStartDetails details) {
     _scheduleAutoMove?.cancel();
     stopSelecting();
+    _scaleStartZoom = viewportController.zoom;
     final worldTouch = viewportController.screenToWorld(
       details.localFocalPoint,
     );
@@ -1239,7 +1499,7 @@ extension ForceGraphControllerControlsExtension on ForceGraphController {
 
     if (node != null) {
       startDragging(node.body, worldTouch);
-    } else if (!isPanning && !isHovering) {
+    } else if (!isPanning && !isHoveringNode) {
       startSelecting(worldTouch);
     }
     _updateAutoMoveStatus();
@@ -1297,6 +1557,9 @@ extension ForceGraphControllerControlsExtension on ForceGraphController {
   }
 
   void onTapUp(TapUpDetails details) {
+    if (!enableSelection) {
+      return;
+    }
     final screenPos = details.localPosition;
     final worldPos = viewportController.screenToWorld(screenPos);
     final node = findBodyAt(worldPos);
@@ -1377,6 +1640,22 @@ extension ForceGraphControllerControlsExtension on ForceGraphController {
   void onScaleUpdate(ScaleUpdateDetails details) {
     _scheduleAutoMove?.cancel();
 
+    if (details.pointerCount >= 2 &&
+        _scaleStartZoom != null &&
+        (details.scale - 1.0).abs() > 0.001) {
+      stopSelecting();
+      stopDragging();
+      viewportController.applyZoom(
+        _scaleStartZoom! * details.scale,
+        focalPoint: details.localFocalPoint,
+        animationDuration: Duration.zero,
+      );
+      if (details.focalPointDelta != Offset.zero) {
+        viewportController.addPan(details.focalPointDelta);
+      }
+      return;
+    }
+
     if (isSelecting) {
       final selectionEnd = viewportController.screenToWorld(
         details.localFocalPoint,
@@ -1405,6 +1684,7 @@ extension ForceGraphControllerControlsExtension on ForceGraphController {
 
   void onScaleEnd(ScaleEndDetails details) {
     _scheduleAutoMove?.cancel();
+    _scaleStartZoom = null;
 
     if (_mouseJoint != null || isDraggingNode) {
       stopDragging();
@@ -1439,9 +1719,18 @@ extension ForceGraphControllerControlsExtension on ForceGraphController {
   }
 }
 
+/// Pan/zoom state and animated transitions for the graph viewport.
+///
+/// World coordinates are converted to screen coordinates via
+/// `screen = world * scale * zoom + panOffset`. Access through
+/// [ForceGraphController.viewportController]; most users only need the
+/// convenience methods ([zoomIn]/[zoomOut]/[applyZoom]/[animateToPan]).
 class ViewportController {
+  /// Current zoom multiplier, clamped to [minZoom]–[maxZoom] unless
+  /// `force` is used.
   double zoom;
 
+  /// Screen-space pan offset applied after scaling.
   Offset panOffset;
 
   final double scale;
@@ -1466,16 +1755,23 @@ class ViewportController {
   }) : initialZoom = zoom ?? minZoom,
        zoom = zoom ?? minZoom;
 
+  /// The canvas size in screen pixels, or `null` before the first layout.
   Size? _screenSize;
 
+  /// The canvas size in screen pixels. Only valid after
+  /// [updateCanvasSize] has been called (i.e. once the widget has laid out).
   Size get screenSize => _screenSize!;
 
+  /// The visible world-space rectangle.
   Size get worldSize => screenToWorldSize(screenSize);
 
+  /// Whether the canvas size has been set.
   bool get hasSize => _screenSize != null;
 
+  /// The canvas center in screen coordinates.
   Offset get screenCenter => screenSize.center(Offset.zero);
 
+  /// The visible world-space bounds as a [Rect].
   Rect get worldRect {
     final topLeft = screenToWorld(Offset.zero);
     final bottomRight = screenToWorld(
@@ -1503,6 +1799,7 @@ class ViewportController {
     return false;
   }
 
+  /// Converts a screen-space point to world coordinates.
   Vector2 screenToWorld(Offset screen) {
     return Vector2(
       (screen.dx - panOffset.dx) / (scale * zoom),
@@ -1510,14 +1807,17 @@ class ViewportController {
     );
   }
 
+  /// Converts a world-space size to screen pixels.
   Size worldToScreenSize(Size size) {
     return Size(size.width * scale * zoom, size.height * scale * zoom);
   }
 
+  /// Converts a screen-pixel size to world units.
   Size screenToWorldSize(Size size) {
     return Size(size.width / (scale * zoom), size.height / (scale * zoom));
   }
 
+  /// Converts a world-space point to screen coordinates.
   Offset worldToScreen(Vector2 world) {
     return Offset(
       world.x * scale * zoom + panOffset.dx,
@@ -1525,9 +1825,14 @@ class ViewportController {
     );
   }
 
+  /// Minimum allowed zoom level.
   final double minZoom;
+
+  /// Maximum allowed zoom level.
   final double maxZoom;
 
+  /// Multiplies the current zoom by [scaleDelta] and animates to the result.
+  /// Equivalent to [applyZoom] with `zoom * scaleDelta`.
   Future<void> multiplyZoom(
     double scaleDelta, {
     Offset? focalPoint,
@@ -1542,6 +1847,12 @@ class ViewportController {
     );
   }
 
+  /// Animates the zoom to [zoom], keeping [focalPoint] (screen coordinates,
+  /// defaults to the canvas center) stationary.
+  ///
+  /// The zoom is clamped to [minZoom]–[maxZoom] unless [force] is true.
+  /// Pass `animationDuration: Duration.zero` for an instant jump; `null`
+  /// produces an unbounded (distance-based) animation.
   Future<void> applyZoom(
     double zoom, {
     Offset? focalPoint,
@@ -1578,26 +1889,41 @@ class ViewportController {
         ),
       ]);
     } else {
+      _panAnimateElement?.cancel();
+      _panAnimateElement = null;
+      _zoomAnimateElement?.cancel();
+      _zoomAnimateElement = null;
       panOffset = newPanOffset;
       this.zoom = zoom;
     }
   }
 
+  /// Adds [delta] (screen pixels) to the pan offset, moving the viewport.
   void addPan(Offset delta) {
+    _panAnimateElement?.cancel();
+    _panAnimateElement = null;
     panOffset += delta;
   }
 
+  /// Sets the pan offset directly (screen pixels).
   void setPan(Offset offset) {
+    _panAnimateElement?.cancel();
+    _panAnimateElement = null;
     panOffset = offset;
   }
 
+  /// Resets zoom to the initial value and pan to zero.
   void reset() {
+    cancelAnimations();
     zoom = initialZoom;
     panOffset = Offset.zero;
   }
 
   AnimateElement<double>? _zoomAnimateElement;
 
+  /// Animates the zoom towards [zoom]. See [applyZoom] for details;
+  /// [unboundedProgressFactor] controls the speed of duration-less
+  /// animations.
   Future<void> animateZoomTo(
     double zoom, {
     Duration? animationDuration = const Duration(milliseconds: 500),
@@ -1627,6 +1953,7 @@ class ViewportController {
 
   AnimateElement<Vector2>? _panAnimateElement;
 
+  /// Animates the pan offset towards [target] (screen pixels).
   Future<void> animateToPan(
     Offset target, {
     Duration? animationDuration = const Duration(milliseconds: 500),
@@ -1650,6 +1977,7 @@ class ViewportController {
     await _panAnimateElement!.onDone;
   }
 
+  /// Increases zoom by [factor] (default 10%) around [focalPoint].
   void zoomIn({
     double factor = .1,
     Offset? focalPoint,
@@ -1663,6 +1991,7 @@ class ViewportController {
     );
   }
 
+  /// Decreases zoom by [factor] (default 10%) around [focalPoint].
   void zoomOut({
     double factor = .1,
     Offset? focalPoint,
@@ -1670,12 +1999,14 @@ class ViewportController {
     Duration? animationDuration = const Duration(milliseconds: 100),
   }) {
     multiplyZoom(
-      1 - factor,
+      (1 - factor).clamp(0.01, 1.0),
       focalPoint: focalPoint,
       animationDuration: animationDuration,
     );
   }
 
+  /// Pans the viewport by [offset] screen pixels. Animates when
+  /// [animateDuration] is non-zero.
   void moveBy(Offset offset, [Duration? animateDuration = Duration.zero]) {
     offset = offset + panOffset;
     if (animateDuration == null || animateDuration > Duration.zero) {
@@ -1685,6 +2016,7 @@ class ViewportController {
     }
   }
 
+  /// Cancels any in-flight zoom/pan animations.
   void cancelAnimations() {
     _zoomAnimateElement?.cancel();
     _panAnimateElement?.cancel();
@@ -1693,25 +2025,36 @@ class ViewportController {
   }
 }
 
+/// A rendered edge in the graph, backed by a Forge2D [DistanceJoint].
 class ForceGraphEdge {
+  /// The physics joint connecting the two endpoint bodies.
   final Joint joint;
+
+  /// The immutable edge data (endpoints, similarity, style, label, ...).
   final ForceGraphEdgeData data;
   final ForceGraphController _controller;
 
+  /// Whether the pointer is currently over this edge.
   bool hovered = false;
 
+  /// Whether the edge is connected to the current node selection and should
+  /// be highlighted.
   bool get highlight {
     final selectedNodeIDs = _controller._selectedNodeIds;
     return selectedNodeIDs.contains(data.source) ||
         selectedNodeIDs.contains(data.target);
   }
 
+  /// Whether the edge should be dimmed because a selection exists and
+  /// neither endpoint is selected.
   bool get hidden {
     return _controller._selectedNodeIds.isNotEmpty && !highlight;
   }
 
   ForceGraphEdge(this.joint, this.data, this._controller);
 
+  /// Draws the edge line (and arrow/label when configured) onto [canvas].
+  /// The canvas is expected to already be transformed into world space.
   void draw(Canvas canvas, BuildContext context) {
     if (data.customPainter != null &&
         data.customPainter!(canvas, this, context)) {
@@ -1729,7 +2072,7 @@ class ForceGraphEdge {
 
     if (hidden) {
       paint.color = paint.color.withValues(
-        alpha: paint.color.a * (_controller.edgeHiddenOpacity ?? 0.05),
+        alpha: paint.color.a * (_controller.edgeHiddenOpacity ?? 0.5),
       );
     } else {
       if (highlight) {
@@ -1790,9 +2133,7 @@ class ForceGraphEdge {
     // Draw edge label if provided
     if (data.label != null && data.label!.isNotEmpty && !hidden) {
       final mid = (p1 + p2) / 2;
-      final zoomScale =
-          _controller.viewportController.scale *
-          _controller.viewportController.zoom;
+      final effectiveZoom = zoomScale > 0 ? zoomScale : 1.0;
       final theme = Theme.of(context);
       final isDark = theme.brightness == Brightness.dark;
 
@@ -1812,7 +2153,7 @@ class ForceGraphEdge {
 
       canvas.save();
       canvas.translate(mid.dx, mid.dy);
-      canvas.scale(1.0 / zoomScale, 1.0 / zoomScale);
+      canvas.scale(1.0 / effectiveZoom, 1.0 / effectiveZoom);
 
       final bgRect = Rect.fromCenter(
         center: Offset.zero,
@@ -1835,29 +2176,42 @@ class ForceGraphEdge {
   }
 }
 
+/// A rendered node in the graph, backed by a Forge2D [Body].
 class ForceGraphNode {
+  /// The physics body of the node.
   final Body body;
+
   final ForceGraphController _controller;
+
+  /// World-space position of the node.
   Vector2 get position => body.position;
 
+  /// The immutable node data (id, title, radius, style, ...).
   ForceGraphNodeData get data => body.userData as ForceGraphNodeData;
 
+  /// Node radius in world units.
   double get radius => data.radius;
 
   set position(Vector2 pos) => body.setTransform(pos, body.angle);
 
+  /// Unique identifier of the node (same as [ForceGraphNodeData.iD]).
   String get iD => data.iD;
 
+  /// Creates a node wrapper around an existing physics [body].
   ForceGraphNode(this.body, this._controller, this.enableAutoMove);
 
   static final _mass = MassData()..mass = 0.15;
 
+  /// Whether the node is pinned in place (its body is static).
   bool get isPinned => body.bodyType == BodyType.static;
 
+  /// Pins or unpins the node by switching its body between static and
+  /// dynamic.
   void setPinned(bool pinned) {
     body.setType(pinned ? BodyType.static : BodyType.dynamic);
   }
 
+  /// Toggles the pinned state.
   void togglePinned() {
     setPinned(!isPinned);
   }
@@ -1894,6 +2248,9 @@ class ForceGraphNode {
 
   NodeTapResult Function()? __onTap;
 
+  /// Sets a custom tap handler invoked by [onTap] before the controller's
+  /// own tap listeners. Return a [NodeTapResult] to control follow-up
+  /// behavior (e.g. focus the camera).
   void setOnTap(NodeTapResult Function()? onTap) {
     __onTap = onTap;
   }
@@ -1912,8 +2269,10 @@ class ForceGraphNode {
 
   bool _hovered = false;
 
+  /// Whether the node is currently hovered by the pointer.
   bool get hovered => _hovered;
 
+  /// Whether the node is currently selected.
   bool get selected => _controller._selectedNodeIds.contains(iD);
 
   void _animateCenter() {
@@ -1949,8 +2308,12 @@ class ForceGraphNode {
 
   Paint? _paint;
 
+  /// The fill color most recently used to draw this node, or `null` before
+  /// the first frame.
   Color? get currentColor => _paint?.color;
 
+  /// Computes the node's paint color and (possibly hover-enlarged) radius
+  /// for the current theme and interaction state, without drawing.
   DefaultNodePainter getDefaultNodePainter(BuildContext context) {
     final style = data.style.fromContext(context);
     final paint = Paint()..color = style.color ?? Colors.blue;
@@ -1979,6 +2342,8 @@ class ForceGraphNode {
     return (paint, radius);
   }
 
+  /// Draws the node (fill, border, pin marker and label) onto [canvas].
+  /// The canvas is expected to already be transformed into world space.
   void draw(Canvas canvas, BuildContext context) {
     final pos = position.toOffset();
 
@@ -2030,16 +2395,18 @@ class ForceGraphNode {
           final duration =
               (data.animateBorderDuration ?? _controller.animateBordersDuration)
                   .inMicroseconds;
-          double r = 2 * (_controller._elapsedMs % duration) / duration;
+          if (duration > 0) {
+            double r = 2 * (_controller._elapsedMicros % duration) / duration;
 
-          if (r > 1) {
-            r = 2 - r;
+            if (r > 1) {
+              r = 2 - r;
+            }
+
+            strokeRadius =
+                radius +
+                (effectiveStrokeWidth / 2) +
+                effectiveStrokeWidth * (r * 0.6 + 0.2);
           }
-
-          strokeRadius =
-              radius +
-              (effectiveStrokeWidth / 2) +
-              effectiveStrokeWidth * (r * 0.6 + 0.2);
         }
 
         if (_opacity != 1) {
@@ -2098,6 +2465,7 @@ class ForceGraphNode {
     final zoomScale =
         _controller.viewportController.scale *
         _controller.viewportController.zoom;
+    final effectiveZoom = zoomScale > 0 ? zoomScale : 1.0;
 
     final defaultTextColor = isDark ? Colors.white : const Color(0xFF1E293B);
     final effectiveStyle =
@@ -2123,8 +2491,8 @@ class ForceGraphNode {
     )..layout();
 
     canvas.save();
-    canvas.translate(pos.dx, pos.dy + radius + (3.0 / zoomScale));
-    canvas.scale(1.0 / zoomScale, 1.0 / zoomScale);
+    canvas.translate(pos.dx, pos.dy + radius + (3.0 / effectiveZoom));
+    canvas.scale(1.0 / effectiveZoom, 1.0 / effectiveZoom);
 
     final bgRect = Rect.fromCenter(
       center: Offset(0, tp.height / 2),
@@ -2161,6 +2529,9 @@ class ForceGraphNode {
   @override
   int get hashCode => iD.hashCode;
 
+  /// Whether experimental auto-move (random drift impulses) is enabled for
+  /// this node. Controlled globally via
+  /// [ForceGraphController.enableNodesAutoMove].
   bool enableAutoMove = false;
 
   _ForceDirection _r = _ForceDirection.getRandom();
@@ -2172,19 +2543,15 @@ class ForceGraphNode {
 
   bool get colliding => body.contacts.isNotEmpty;
 
-  void update(double dt, int totalMs) {
+  void update(double dt, int totalMicros) {
     if (enableAutoMove) {
-      _handleAutoMove(dt, totalMs);
-    }
-    final selectionRect = _controller.worldSelectionRect;
-    if (selectionRect != null) {
-      selected = selectionRect.contains(body.position.toOffset());
+      _handleAutoMove(dt, totalMicros);
     }
   }
 
   Vector2 _velocity = Vector2.zero();
 
-  void _handleAutoMove(double dt, int totalMs) {
+  void _handleAutoMove(double dt, int totalMicros) {
     void updateVelocity(_ForceDirection direction) {
       _r = _ForceDirection.getAt(_j + _direction);
       final direction = _getDirection(_r);
@@ -2195,7 +2562,7 @@ class ForceGraphNode {
       _velocity = velocity;
     }
 
-    final i = totalMs / Duration.microsecondsPerSecond ~/ 5;
+    final i = totalMicros / Duration.microsecondsPerSecond ~/ 5;
     if (i > _i) {
       _i = i;
       if (_j == 0) {
@@ -2212,10 +2579,14 @@ class ForceGraphNode {
 
   double _opacity = 1;
 
+  /// The result of a node's opacity for the current frame: `1` when fully
+  /// visible, lower when dimmed by selection highlighting.
   double get opacity => _opacity;
 
+  /// Whether the node is fully opaque (not dimmed).
   bool get opaque => _opacity >= 1;
 
+  /// Whether the node's velocity exceeds [tolerance] (world units/sec).
   bool moving([double tolerance = 0.1]) {
     final velocity = body.linearVelocity;
     final vX = velocity.x.abs();
@@ -2257,7 +2628,15 @@ enum _ForceDirection {
   static _ForceDirection getAt(int i) => values[i % values.length];
 }
 
-enum NodeTapResult { focus, none }
+/// Result codes a node's custom tap handler can return from
+/// [ForceGraphNode.setOnTap].
+enum NodeTapResult {
+  /// Focus the camera on the tapped node.
+  focus,
+
+  /// Perform no additional action.
+  none,
+}
 
 class _DestroyListener implements DestroyListener {
   final ForceGraphController controller;

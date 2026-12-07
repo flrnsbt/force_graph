@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:force_graph/force_graph.dart';
 
@@ -107,6 +107,86 @@ void main() {
       expect(style.light.hoverColor, Colors.amber);
       expect(style.light.selectedColor, Colors.purple);
       expect(style.light.borderWidth, 2.0);
+    });
+  });
+
+  group('Regression tests for data and animations', () {
+    test('self-loops have distinct edge IDs and equality', () {
+      final loopA = ForceGraphEdgeData.from(
+        source: 'A',
+        target: 'A',
+        similarity: 0.5,
+      );
+      final loopB = ForceGraphEdgeData.from(
+        source: 'B',
+        target: 'B',
+        similarity: 0.5,
+      );
+
+      expect(loopA.iD, isNot(equals(loopB.iD)));
+      expect(loopA, isNot(equals(loopB)));
+    });
+
+    test('removeEdge on const empty list does not throw', () {
+      const node = ForceGraphNodeData(
+        'n1',
+        [],
+        GraphComponentStyle.none,
+        'N1',
+        null,
+        10.0,
+        true,
+        null,
+        null,
+        null,
+        null,
+      );
+      expect(() => node.removeEdge(123), returnsNormally);
+    });
+
+    test('AnimateElement.fromNum unbounded works when target < start', () {
+      double current = 2.0;
+      final anim = AnimateElement.fromNum(
+        0.5,
+        2.0,
+        unboundedProgressFactor: 1.0,
+        onUpdate: (v) => current = v,
+      );
+
+      anim.update(0.25, current);
+      expect(anim.completed, isFalse);
+      expect(current, closeTo(1.625, 1e-6));
+
+      anim.update(0.75, current);
+      expect(current, closeTo(0.5, 1e-6));
+      anim.update(0.016, current);
+      expect(anim.completed, isTrue);
+      expect(current, closeTo(0.5, 1e-6));
+    });
+
+    test('AnimateElement.bounded applies Curve and handles Duration.zero', () {
+      double current = 0.0;
+      final curved = AnimateElement.fromNum(
+        100.0,
+        0.0,
+        duration: const Duration(seconds: 1),
+        curve: Curves.easeIn,
+        onUpdate: (v) => current = v,
+      );
+      curved.update(0.5, current);
+      // easeIn at t=0.5 is significantly below linear 50.0.
+      expect(current, lessThan(40.0));
+
+      double zeroVal = 0.0;
+      final zeroDur = AnimateElement.fromNum(
+        10.0,
+        0.0,
+        duration: Duration.zero,
+        onUpdate: (v) => zeroVal = v,
+      );
+      zeroDur.update(0.0, zeroVal);
+      expect(zeroDur.completed, isTrue);
+      expect(zeroVal, 10.0);
     });
   });
 }

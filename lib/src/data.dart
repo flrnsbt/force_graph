@@ -1,13 +1,14 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:force_graph/src/controller.dart'
     show ForceGraphNode, ForceGraphEdge;
 import 'package:forge2d/forge2d.dart';
 
-// returns true if drawing was handled, false otherwise
-// if drawing is marked as not handled, the default painter will be used
-// based on the node style provided
+/// Signature for custom node rendering.
+///
+/// Return `true` if the painter handled drawing the node. Return `false` to
+/// fall back to the default painter based on the node's [GraphComponentStyle].
 typedef NodePainter =
     bool Function(
       Canvas canvas,
@@ -16,9 +17,10 @@ typedef NodePainter =
       BuildContext context,
     );
 
-// returns true if drawing was handled, false otherwise
-// if drawing is marked as not handled, the default painter will be used
-// based on the edge style provided
+/// Signature for custom edge rendering.
+///
+/// Return `true` if the painter handled drawing the edge. Return `false` to
+/// fall back to the default painter based on the edge's [GraphComponentStyle].
 typedef EdgePainter =
     bool Function(Canvas canvas, ForceGraphEdge edge, BuildContext context);
 
@@ -37,20 +39,55 @@ enum NodeLabelVisibility {
   never,
 }
 
+/// Immutable description of a single node in the graph.
+///
+/// Nodes are the vertices of the graph. Each node has a unique [iD], a display
+/// [title], a [radius] in world units, and a list of outgoing [edges].
+/// Prefer [ForceGraphNodeData.from] for construction.
 class ForceGraphNodeData {
+  /// Unique identifier of the node. Used to reference the node in edges,
+  /// selection APIs, and lookups.
   final String iD;
+
+  /// Outgoing edges declared on this node. An edge should typically be
+  /// declared on only one of its endpoints; duplicates are ignored.
   final List<ForceGraphEdgeData> edges;
+
+  /// Visual style applied to the node in light and dark themes.
   final GraphComponentStyle style;
+
+  /// Human readable label shown in tooltips and (optionally) on the canvas.
   final String title;
+
+  /// Arbitrary user payload, accessible via [ForceGraphNode.data].
   final Object? data;
+
+  /// Node radius in world units.
   final double radius;
+
+  /// Whether the node can be removed via [ForceGraphController.removeNode].
   final bool removable;
+
+  /// Whether the node is pinned in place (static physics body).
   final bool pinned;
+
+  /// Overrides [ForceGraphController.nodeLabelVisibility] for this node when
+  /// non-null.
   final bool? showLabel;
+
+  /// Optional text style for the node's canvas label.
   final TextStyle? labelStyle;
+
+  /// Overrides the controller's border animation setting for this node.
   final bool? animateBorder;
+
+  /// When true, the border animation only runs while the node is selected.
   final bool? animateBorderOnlyIfSelected;
+
+  /// Duration of a single border animation cycle for this node.
   final Duration? animateBorderDuration;
+
+  /// Optional custom painter for this node.
   final NodePainter? customPainter;
 
   const ForceGraphNodeData(
@@ -70,6 +107,10 @@ class ForceGraphNodeData {
     this.labelStyle,
   });
 
+  /// Creates a node with the given properties.
+  ///
+  /// [edges] is copied, so later mutations of the passed list do not affect
+  /// this node.
   factory ForceGraphNodeData.from({
     required String id,
     List<ForceGraphEdgeData> edges = const [],
@@ -104,6 +145,8 @@ class ForceGraphNodeData {
     );
   }
 
+  /// Returns a deep copy of this node, including copies of its edges.
+  /// The [data] payload is shared by reference.
   ForceGraphNodeData deepCopy() {
     return ForceGraphNodeData(
       iD,
@@ -167,21 +210,55 @@ class ForceGraphNodeData {
     return 'ForceGraphNodeData(id: $iD, edges: $edges, style: $style, title: $title, data: $data, radius: $radius, removable: $removable, pinned: $pinned, showLabel: $showLabel, animateBorder: $animateBorder, animateBorderOnlyIfSelected: $animateBorderOnlyIfSelected, animateBorderDuration: $animateBorderDuration, customPainter: $customPainter)';
   }
 
+  /// Removes all edges with the given edge [iD] from [edges].
   void removeEdge(int iD) {
+    if (edges.isEmpty) return;
     edges.removeWhere((edge) => edge.iD == iD);
   }
 }
 
+/// Immutable description of a single edge in the graph.
+///
+/// An edge connects [source] to [target]. [similarity] (0.0–1.0) controls the
+/// rest length produced by the layout: higher similarity means the nodes are
+/// placed closer together. [weight] controls the rendered line thickness.
+/// Prefer [ForceGraphEdgeData.from] for construction.
+///
+/// Edge identity is derived from the unordered node pair via [getID], so
+/// declaring the same pair twice (in either direction) results in a single
+/// edge.
 class ForceGraphEdgeData {
+  /// ID of the source node. Must match a [ForceGraphNodeData.iD].
   final String source;
+
+  /// ID of the target node. Must match a [ForceGraphNodeData.iD].
   final String target;
+
+  /// Similarity between the two nodes in the range 0.0 (dissimilar, placed
+  /// far apart) to 1.0 (identical, placed close together).
   final double similarity;
+
+  /// Visual weight of the edge. Used for stroke width when
+  /// [ForceGraphController.uniformEdgeWeight] is disabled.
   final double weight;
+
+  /// Arbitrary user payload attached to the edge.
   final Object? data;
+
+  /// Visual style applied to the edge in light and dark themes.
   final GraphComponentStyle style;
+
+  /// Whether the edge is rendered with a directional arrow pointing from
+  /// [source] to [target].
   final bool directed;
+
+  /// Optional text label rendered at the midpoint of the edge.
   final String? label;
+
+  /// Optional text style for [label].
   final TextStyle? labelStyle;
+
+  /// Optional custom painter for this edge.
   final EdgePainter? customPainter;
 
   const ForceGraphEdgeData(
@@ -197,6 +274,7 @@ class ForceGraphEdgeData {
     this.customPainter,
   ]);
 
+  /// Creates an edge between [source] and [target].
   factory ForceGraphEdgeData.from({
     required String source,
     required String target,
@@ -238,6 +316,7 @@ class ForceGraphEdgeData {
     );
   }
 
+  /// Returns a copy of this edge with the given fields replaced.
   ForceGraphEdgeData copyWith({
     String? source,
     String? target,
@@ -264,12 +343,22 @@ class ForceGraphEdgeData {
     );
   }
 
-  static int getID(String source, String target) =>
-      source.hashCode ^ target.hashCode;
+  /// Computes the stable identity of an edge from its endpoint IDs.
+  ///
+  /// The result is symmetric: `getID('a', 'b') == getID('b', 'a')`.
+  static int getID(String source, String target) {
+    if (source.compareTo(target) <= 0) {
+      return Object.hash(source, target);
+    }
+    return Object.hash(target, source);
+  }
 
   @override
   bool operator ==(Object other) =>
-      identical(this, other) || other is ForceGraphEdgeData && iD == other.iD;
+      identical(this, other) ||
+      other is ForceGraphEdgeData &&
+          ((source == other.source && target == other.target) ||
+              (source == other.target && target == other.source));
 
   int get iD => getID(source, target);
 
@@ -282,8 +371,13 @@ class ForceGraphEdgeData {
   }
 }
 
+/// Visual styling for a graph component (node or edge), with separate
+/// variants for light and dark themes.
 class GraphComponentStyle {
+  /// Style used when the app brightness is [Brightness.light].
   final GraphComponentStyleElement light;
+
+  /// Style used when the app brightness is [Brightness.dark].
   final GraphComponentStyleElement dark;
   const GraphComponentStyle({
     this.light = const GraphComponentStyleElement(),
@@ -314,18 +408,23 @@ class GraphComponentStyle {
     );
   }
 
+  /// Creates a style where both [light] and [dark] variants are [element].
   factory GraphComponentStyle.fromGraphComponentStyleElement(
     GraphComponentStyleElement element,
   ) {
     return GraphComponentStyle(light: element, dark: element);
   }
 
+  /// A style with all fields unset; rendering falls back to defaults
+  /// (blue nodes, black edges).
   static const none = GraphComponentStyle();
 
+  /// Returns the style variant matching the current [Theme] brightness.
   GraphComponentStyleElement fromContext(BuildContext context) {
     return Theme.of(context).brightness == Brightness.dark ? dark : light;
   }
 
+  /// Returns a copy with the given variants replaced.
   GraphComponentStyle copyWith({
     GraphComponentStyleElement? light,
     GraphComponentStyleElement? dark,
@@ -336,6 +435,8 @@ class GraphComponentStyle {
     );
   }
 
+  /// Merges [element] into both the light and dark variants. Non-null fields
+  /// of [element] take precedence.
   GraphComponentStyle merge(GraphComponentStyleElement element) {
     return copyWith(light: light.merge(element), dark: dark.merge(element));
   }
@@ -351,14 +452,36 @@ class GraphComponentStyle {
   int get hashCode => light.hashCode ^ dark.hashCode;
 }
 
+/// A single resolved style variant (no light/dark split).
+///
+/// All fields are optional; unset fields fall back to the renderer's
+/// defaults. See [GraphComponentStyle] for theme-aware styling.
 class GraphComponentStyleElement {
+  /// Fill color of the component.
   final Color? color;
+
+  /// Fill color used while the component is selected.
   final Color? selectedColor;
+
+  /// Border color used while the component is selected.
   final Color? selectedColorBorder;
+
+  /// Border color in the normal (unselected) state.
   final Color? colorBorder;
+
+  /// Border width used while the component is selected. Falls back to
+  /// [borderWidth] when null.
   final double? selectedBorderWidth;
+
+  /// Border width in world units, or as a fraction of the node radius when
+  /// [borderWidthRatio] is true.
   final double? borderWidth;
+
+  /// When true, [borderWidth] is interpreted as a ratio of the node radius
+  /// instead of an absolute world-unit/pixel value.
   final bool borderWidthRatio;
+
+  /// Fill color used while the component is hovered.
   final Color? hoverColor;
   const GraphComponentStyleElement({
     this.color,
@@ -371,6 +494,11 @@ class GraphComponentStyleElement {
     this.borderWidth,
   });
 
+  /// Creates an element with [color] as the fill and a translucent version
+  /// of it as the border color.
+  ///
+  /// Note: [selectedColor], [selectedColorBorder], [hoverColor] and
+  /// [selectedBorderWidth] are forwarded to the resulting element.
   factory GraphComponentStyleElement.default_(
     Color color, {
     double borderOpacity = 0.25,
@@ -384,12 +512,19 @@ class GraphComponentStyleElement {
   }) {
     return GraphComponentStyleElement(
       color: color,
-      colorBorder: color.withValues(alpha: borderOpacity),
+      colorBorder: colorBorder ?? color.withValues(alpha: borderOpacity),
       borderWidth: borderWidth,
       borderWidthRatio: borderWidthRatio,
+      selectedColor: selectedColor,
+      selectedColorBorder: selectedColorBorder,
+      hoverColor: hoverColor,
+      selectedBorderWidth: selectedBorderWidth,
     );
   }
 
+  /// Merges [element] into this element; non-null fields of [element] take
+  /// precedence, except [borderWidthRatio] which is always taken from
+  /// [element].
   GraphComponentStyleElement merge(GraphComponentStyleElement element) {
     return copyWith(
       color: element.color,
@@ -403,6 +538,7 @@ class GraphComponentStyleElement {
     );
   }
 
+  /// Returns a copy of this element with the given fields replaced.
   GraphComponentStyleElement copyWith({
     Color? color,
     Color? selectedColor,
@@ -434,6 +570,7 @@ class GraphComponentStyleElement {
           selectedColor == other.selectedColor &&
           selectedColorBorder == other.selectedColorBorder &&
           colorBorder == other.colorBorder &&
+          borderWidth == other.borderWidth &&
           selectedBorderWidth == other.selectedBorderWidth &&
           hoverColor == other.hoverColor;
 
@@ -449,8 +586,19 @@ class GraphComponentStyleElement {
       hoverColor.hashCode;
 }
 
+/// A generic value animator used internally for viewport pan/zoom and node
+/// animations.
+///
+/// Created via [AnimateElement.bounded] (fixed [Duration]) or
+/// [AnimateElement.unbounded] (custom progress/done callbacks), or the
+/// [AnimateElement.fromNum]/[AnimateElement.fromVector2] conveniences.
+/// Drive it by calling [update] once per frame with the frame delta `dt` in
+/// seconds.
 class AnimateElement<T extends Object> {
+  /// The final value the animation moves towards.
   final T target;
+
+  /// The value the animation started from.
   final T start;
   final Curve? _curve;
 
@@ -458,16 +606,18 @@ class AnimateElement<T extends Object> {
 
   final void Function(T target, bool cancelled)? _onDone;
 
+  /// Advances the animation by [dt] seconds and invokes the update callback.
+  /// No-op once the animation has completed.
   void update(double dt, T value) {
     if (completed) return;
     _elapsedSec += dt;
-    double progress = _progressGetter(value, target, _elapsedSec);
+    double rawProgress = _progressGetter(value, target, _elapsedSec);
     if (bounded) {
-      progress = progress.clamp(0.0, 1.0);
+      rawProgress = rawProgress.clamp(0.0, 1.0);
     }
-    _progress = progress;
+    _progress = rawProgress;
     _onUpdate(progress, start, target);
-    if (_isDone(value, target, progress)) {
+    if (_isDone(value, target, rawProgress)) {
       _onDone?.call(target, false);
       _completed = true;
       _completer.complete();
@@ -482,11 +632,15 @@ class AnimateElement<T extends Object> {
 
   bool _completed = false;
 
+  /// Whether the animation has finished (or been cancelled).
   bool get completed => _completed;
 
   final double Function(T value, T target, double elapsedSec) _progressGetter;
 
   double _progress = 0;
+
+  /// Current linear progress in `[0, 1]` for bounded animations; may exceed
+  /// that range for unbounded ones. The configured [Curve] is applied.
   double get progress {
     if (_curve != null) {
       return _curve.transform(_progress);
@@ -496,6 +650,8 @@ class AnimateElement<T extends Object> {
 
   final Completer<void> _completer = Completer<void>();
 
+  /// Completes when the animation finishes. A cancellation is swallowed;
+  /// use [onDoneOrCancelled] to observe cancellations.
   Future<void> get onDone async {
     try {
       await onDoneOrCancelled;
@@ -506,6 +662,7 @@ class AnimateElement<T extends Object> {
     }
   }
 
+  /// Completes when the animation finishes or is cancelled (with an error).
   Future<void> get onDoneOrCancelled => _completer.future;
 
   AnimateElement(
@@ -519,6 +676,8 @@ class AnimateElement<T extends Object> {
     this._onDone,
   ]);
 
+  /// Creates a bounded animation over [duration]. [progress] goes from 0 to 1
+  /// and [onUpdate] receives interpolated values between [start] and [target].
   factory AnimateElement.bounded(
     T target,
     T start, {
@@ -540,6 +699,8 @@ class AnimateElement<T extends Object> {
     );
   }
 
+  /// Creates an unbounded animation driven by custom [progressGetter] and
+  /// [isDone] callbacks.
   factory AnimateElement.unbounded(
     T target,
     T start, {
@@ -561,6 +722,9 @@ class AnimateElement<T extends Object> {
     );
   }
 
+  /// Convenience constructor animating a [num] value. When [duration] is
+  /// null the animation is unbounded and progresses by
+  /// `elapsed * unboundedProgressFactor` until the value reaches [target].
   static AnimateElement<double> fromNum<T extends num>(
     T target,
     T start, {
@@ -597,7 +761,9 @@ class AnimateElement<T extends Object> {
       start.toDouble(),
       onUpdate: $onUpdate,
       isDone: (current, target) {
-        return current - start >= target - start;
+        final delta = target - start;
+        if (delta == 0) return true;
+        return delta > 0 ? current >= target : current <= target;
       },
       onDone: $onDone,
 
@@ -608,10 +774,14 @@ class AnimateElement<T extends Object> {
   }
 
   static double _defaultDurationProgress(Duration target, double elapsedSec) {
-    return elapsedSec /
-        (target.inMicroseconds / Duration.microsecondsPerSecond);
+    final totalSec = target.inMicroseconds / Duration.microsecondsPerSecond;
+    if (totalSec <= 0) return 1.0;
+    return elapsedSec / totalSec;
   }
 
+  /// Convenience constructor animating a [Vector2] value. When [duration] is
+  /// null the animation is unbounded and completes once the current value
+  /// passes [target] along the start→target direction.
   static AnimateElement<Vector2> fromVector2(
     Vector2 target,
     Vector2 start, {
@@ -657,14 +827,17 @@ class AnimateElement<T extends Object> {
       },
       isDone: (current, target) {
         final ab = target - start;
-        final ac = current - start;
-        final dot = ac.dot(ab);
         final abLengthSquared = ab.length2;
-        return dot >= abLengthSquared;
+        if (abLengthSquared == 0) return true;
+        final ac = current - start;
+        return ac.dot(ab) >= abLengthSquared;
       },
     );
   }
 
+  /// Cancels the animation, invoking [onDone] with `cancelled: true` and
+  /// completing [onDoneOrCancelled] with an error. Returns false if the
+  /// animation already completed.
   bool cancel() {
     if (_completed) return false;
     _completed = true;

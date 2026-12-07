@@ -1,22 +1,57 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
+/// A compact zoom control: −/slider/+ buttons plus optional long-press to
+/// jump to min/max zoom.
+///
+/// Used inside [ControlBar]; can also be embedded in custom UIs. Changes are
+/// reported through [onZoomChanged] — the widget itself is stateless.
 class ZoomControllerWidget extends StatelessWidget {
+  /// Current zoom value (will be clamped to [minZoom]–[maxZoom] for display).
   final double zoom;
+
+  /// Called with `(newZoom, fromSlider, fromLongPress)` whenever the user
+  /// adjusts zoom.
   final void Function(double zoom, bool fromSlider, bool fromLongPress)
   onZoomChanged;
+
+  /// Minimum zoom.
   final double minZoom;
+
+  /// Maximum zoom.
   final double maxZoom;
+
+  /// Slider step size.
   final double step;
+
+  /// Layout axis. Horizontal shows zoom-out on the left and zoom-in on the
+  /// right; vertical shows zoom-in on top.
   final Axis direction;
+
+  /// Icon color.
   final Color? foregroundColor;
+
+  /// Optional button styling.
   final ButtonStyle? buttonStyle;
+
+  /// Padding inside the buttons.
   final EdgeInsets buttonPadding;
+
+  /// Size constraints for the buttons.
   final BoxConstraints? buttonConstraints;
+
+  /// Icon size for the zoom buttons.
   final double? buttonIconSize;
+
+  /// Tooltip for the zoom-in button.
   final String zoomInTooltip;
+
+  /// Tooltip for the zoom-out button.
   final String zoomOutTooltip;
+
+  /// Length of the slider in logical pixels.
   final double sliderSize;
 
+  /// Creates a [ZoomControllerWidget].
   const ZoomControllerWidget({
     super.key,
     required this.zoom,
@@ -37,19 +72,25 @@ class ZoomControllerWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final safeMaxZoom = maxZoom >= minZoom ? maxZoom : minZoom;
+    final rawDivisions = step > 0
+        ? ((safeMaxZoom - minZoom) / step).round()
+        : 0;
     Widget slider = Slider(
       padding: EdgeInsets.zero,
-      value: zoom.clamp(minZoom, maxZoom),
+      value: zoom.clamp(minZoom, safeMaxZoom),
       min: minZoom,
-      max: maxZoom,
-      divisions: ((maxZoom - minZoom) / step).round(),
+      max: safeMaxZoom,
+      divisions: rawDivisions > 0 ? rawDivisions : null,
       // label: zoom.toStringAsFixed(2),
       onChanged: (value) => onZoomChanged(value, true, false),
     );
     if (direction == Axis.vertical) {
-      slider = SizedBox(
-        height: sliderSize,
-        child: RotatedBox(quarterTurns: -1, child: slider),
+      slider = Flexible(
+        child: SizedBox(
+          height: sliderSize,
+          child: RotatedBox(quarterTurns: -1, child: slider),
+        ),
       );
     } else {
       slider = Flexible(

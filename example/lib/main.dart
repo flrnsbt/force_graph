@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:force_graph/force_graph.dart';
 import 'package:example/datasets.dart';
 import 'package:example/widgets/node_inspector.dart';
@@ -97,7 +97,11 @@ class _GraphShowcasePageState extends State<GraphShowcasePage> {
         return DistanceGraphBuilder(minDistance: 90, maxDistance: 260);
       case 'spring':
       default:
-        return SpringEmbedderGraphBuilder(iterations: 400);
+        return SpringEmbedderGraphBuilder(
+          iterations: 800,
+          repulsion: 12,
+          attraction: 10,
+        );
     }
   }
 
@@ -129,14 +133,16 @@ class _GraphShowcasePageState extends State<GraphShowcasePage> {
       _currentDataset = dataset;
       _selectedNodes = [];
       _searchController.clear();
-      _layoutAlgorithm = switch (dataset.id) {
-        'dependencies' => 'hierarchical',
-        'social' => 'circular',
+      final defaultBuilder = dataset.defaultBuilder();
+      _layoutAlgorithm = switch (defaultBuilder) {
+        HierarchicalGraphBuilder() => 'hierarchical',
+        CircularGraphBuilder() => 'circular',
+        DistanceGraphBuilder() => 'distance',
         _ => 'spring',
       };
       _controller.loadDataFrom(
         dataset.generator(),
-        graphBuilder: _createBuilder(),
+        graphBuilder: defaultBuilder,
       );
     });
   }
@@ -357,10 +363,7 @@ class _GraphShowcasePageState extends State<GraphShowcasePage> {
             top: 0,
             left: 0,
             right: isCompact ? 0 : 80,
-            child: ListenableBuilder(
-              listenable: _controller,
-              builder: (context, _) => _buildTopBar(context, isCompact),
-            ),
+            child: _buildTopBar(context, isCompact),
           ),
 
           // Side Inspector Panel (when nodes selected)
@@ -536,15 +539,18 @@ class _GraphShowcasePageState extends State<GraphShowcasePage> {
                     color: theme.colorScheme.onSurfaceVariant,
                   ),
                   prefixIcon: const Icon(Icons.search, size: 18),
-                  suffixIcon: _searchController.text.isNotEmpty
-                      ? IconButton(
-                          icon: const Icon(Icons.clear, size: 16),
-                          onPressed: () {
-                            _searchController.clear();
-                            _onSearch('');
-                          },
-                        )
-                      : null,
+                  suffixIcon: ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: _searchController,
+                    builder: (context, value, _) => value.text.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.clear, size: 16),
+                            onPressed: () {
+                              _searchController.clear();
+                              _onSearch('');
+                            },
+                          )
+                        : const SizedBox.shrink(),
+                  ),
                   border: InputBorder.none,
                   contentPadding: const EdgeInsets.symmetric(vertical: 8),
                 ),
@@ -562,12 +568,15 @@ class _GraphShowcasePageState extends State<GraphShowcasePage> {
               color: theme.colorScheme.surfaceContainerHighest,
               borderRadius: BorderRadius.circular(12),
             ),
-            child: Text(
-              '${_controller.nodes.length} nodes • ${_controller.joints.length} edges',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: theme.colorScheme.onSurfaceVariant,
+            child: ListenableBuilder(
+              listenable: _controller,
+              builder: (context, _) => Text(
+                '${_controller.nodes.length} nodes • ${_controller.joints.length} edges',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
               ),
             ),
           ),

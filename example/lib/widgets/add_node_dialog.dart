@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:force_graph/force_graph.dart';
 
 class AddNodeDialog extends StatefulWidget {
@@ -30,10 +30,15 @@ class _AddNodeDialogState extends State<AddNodeDialog> {
     const Color(0xFFF97316), // Orange
   ];
 
+  String? _idError;
+
   @override
   void initState() {
     super.initState();
-    final count = widget.controller.nodes.length + 1;
+    var count = widget.controller.nodes.length + 1;
+    while (widget.controller.getNodeOrNull('node_$count') != null) {
+      count++;
+    }
     _idController.text = 'node_$count';
     _titleController.text = 'New Node $count';
     if (widget.controller.nodes.isNotEmpty) {
@@ -51,7 +56,14 @@ class _AddNodeDialogState extends State<AddNodeDialog> {
   void _submit() {
     final id = _idController.text.trim();
     final title = _titleController.text.trim();
-    if (id.isEmpty) return;
+    if (id.isEmpty) {
+      setState(() => _idError = 'Node ID cannot be empty');
+      return;
+    }
+    if (widget.controller.getNodeOrNull(id) != null) {
+      setState(() => _idError = 'A node with ID "$id" already exists');
+      return;
+    }
 
     final edges = <ForceGraphEdgeData>[];
     if (_connectToId != null) {
@@ -72,7 +84,7 @@ class _AddNodeDialogState extends State<AddNodeDialog> {
       id: id,
       title: title.isNotEmpty ? title : id,
       pinned: _pinned,
-      radius: 0.35,
+      radius: 11.0,
       style: GraphComponentStyle.from(
         color: _selectedColor,
         hoverColor: _selectedColor.withValues(alpha: 0.85),
@@ -117,9 +129,15 @@ class _AddNodeDialogState extends State<AddNodeDialog> {
             const SizedBox(height: 12),
             TextField(
               controller: _idController,
-              decoration: const InputDecoration(
+              onChanged: (_) {
+                if (_idError != null) {
+                  setState(() => _idError = null);
+                }
+              },
+              decoration: InputDecoration(
                 labelText: 'Node ID (unique)',
-                border: OutlineInputBorder(),
+                errorText: _idError,
+                border: const OutlineInputBorder(),
               ),
             ),
             const SizedBox(height: 16),

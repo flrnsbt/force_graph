@@ -1,11 +1,17 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:force_graph/src/controller.dart';
 export 'package:force_graph/src/ui/zoom_widget.dart';
 import 'package:force_graph/src/ui/zoom_widget.dart';
 
+/// The built-in control bar overlaid on the graph: mode toggle (click vs
+/// pan), reload, recenter and a zoom slider.
+///
+/// Normally placed by [ForceGraphWidget]; use [ForceGraphWidget.customControlBarBuilder]
+/// to replace it entirely.
 class ControlBar extends StatefulWidget {
+  /// Creates a [ControlBar] bound to [controller].
   const ControlBar({
     super.key,
     required this.controller,
@@ -20,16 +26,39 @@ class ControlBar extends StatefulWidget {
     this.dividerSpacing,
     this.borderColor,
   });
+
+  /// The graph controller whose viewport and reload actions the bar drives.
   final ForceGraphController controller;
+
+  /// Where the bar is aligned; also determines the slide-out direction when
+  /// auto-hidden.
   final Alignment controlBarAlignment;
+
+  /// Layout axis of the bar's buttons.
   final Axis controlBarDirection;
+
+  /// Padding around the bar.
   final EdgeInsets controlBarSpacing;
+
+  /// Whether the bar slides off-screen after a period of inactivity.
   final bool enableAutoHide;
+
+  /// Whether the bar dims (rather than hides) when the pointer leaves it.
   final bool enableOpacityChange;
+
+  /// Bar background color. Defaults to a theme-aware grey.
   final Color? backgroundColor;
+
+  /// Icon/label color. Defaults to a theme-aware foreground.
   final Color? foregroundColor;
+
+  /// Color of the dividers between buttons.
   final Color? dividerColor;
+
+  /// Thickness/spacing of the dividers.
   final double? dividerSpacing;
+
+  /// Border color of the bar container.
   final Color? borderColor;
 
   @override
@@ -100,9 +129,11 @@ class _ControlBarState extends State<ControlBar> {
     return MouseRegion(
       onEnter: (event) {
         _scheduleDisable?.cancel();
-        if (!_opaque) {
+        _scheduleHide?.cancel();
+        if (!_opaque || _hidden) {
           setState(() {
             _opaque = true;
+            _hidden = false;
           });
         }
       },
@@ -114,16 +145,16 @@ class _ControlBarState extends State<ControlBar> {
         onTapUpOutside: (event) {
           _scheduleDisable?.cancel();
           _scheduleHide?.cancel();
-          if (widget.enableOpacityChange) {
-            _scheduleDisable = Timer(const Duration(milliseconds: 500), () {
-              if (mounted && !_opaque) {
-                setState(() {
-                  _opaque = true;
-                });
-              }
-            });
-          }
           if (widget.enableAutoHide) {
+            if (widget.enableOpacityChange) {
+              _scheduleDisable = Timer(const Duration(milliseconds: 500), () {
+                if (mounted && !_opaque) {
+                  setState(() {
+                    _opaque = true;
+                  });
+                }
+              });
+            }
             _scheduleHide = Timer(const Duration(milliseconds: 500), () {
               if (mounted && _hidden) {
                 setState(() {
@@ -164,9 +195,9 @@ class _ControlBarState extends State<ControlBar> {
                     tooltip: 'Click mode',
 
                     icon: const Icon(Icons.ads_click_rounded),
-                    color: panningMode
-                        ? foregroundColor
-                        : theme.colorScheme.onSurfaceVariant,
+                    color: !panningMode
+                        ? theme.colorScheme.primary
+                        : foregroundColor,
                     onPressed: () {
                       widget.controller.setClickingMode();
                     },
@@ -178,7 +209,7 @@ class _ControlBarState extends State<ControlBar> {
                     icon: const Icon(Icons.pan_tool),
 
                     color: panningMode
-                        ? theme.colorScheme.onSurfaceVariant
+                        ? theme.colorScheme.primary
                         : foregroundColor,
                     onPressed: () {
                       widget.controller.setPanningMode();

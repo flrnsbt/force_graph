@@ -8,12 +8,19 @@ import 'package:force_graph/src/graph_builder/distance.dart';
 import 'package:force_graph/src/graph_builder/spring_embedder.dart';
 import 'package:isolate_manager/isolate_manager.dart';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:force_graph/force_graph.dart';
 
+/// Lays out nodes by solving a system of distance constraints: each edge
+/// specifies a target distance (derived from `similarity`) and nodes are
+/// placed iteratively so that connected pairs end up at that distance.
+///
+/// Runs in a background isolate. Best suited for small/medium graphs where
+/// precise edge lengths matter more than organic force-directed shapes.
 class DistanceGraphBuilder extends ForceDirectedGraphBuilder {
   late double _tolerance;
 
+  /// Convergence tolerance for the distance solver. Must be > 0.
   double get tolerance => _tolerance;
 
   set tolerance(double value) {
@@ -22,6 +29,10 @@ class DistanceGraphBuilder extends ForceDirectedGraphBuilder {
     parametersChanged();
   }
 
+  /// Creates a [DistanceGraphBuilder].
+  ///
+  /// [minDistance]/[maxDistance] bound the rest length derived from edge
+  /// similarity; [tolerance] controls solver convergence.
   DistanceGraphBuilder({
     super.minDistance,
     super.maxDistance,
@@ -83,6 +94,13 @@ class DistanceGraphBuilder extends ForceDirectedGraphBuilder {
   }
 }
 
+/// Lays out nodes with a Fruchterman–Reingold-style force simulation:
+/// repulsion between all pairs, attraction along edges, cooled over
+/// [iterations] steps.
+///
+/// This is the default builder used by [ForceGraphController]. Runs in a
+/// background isolate; [repulsion]/[attraction] scale the force strengths
+/// (pass `null` for the tuned defaults).
 class SpringEmbedderGraphBuilder extends ForceDirectedGraphBuilder {
   late int _iterations;
   double? _repulsion;
@@ -90,10 +108,20 @@ class SpringEmbedderGraphBuilder extends ForceDirectedGraphBuilder {
   late int _correctionIterations;
   late double _correctionFactor;
 
+  /// Number of simulation iterations performed by the isolate.
   int get iterations => _iterations;
+
+  /// Repulsion strength multiplier, or `null` for the default.
   double? get repulsion => _repulsion;
+
+  /// Attraction strength multiplier, or `null` for the default.
   double? get attraction => _attraction;
+
+  /// Number of post-layout passes that nudge nodes toward their ideal edge
+  /// distances.
   int get correctionIterations => _correctionIterations;
+
+  /// How aggressively each correction pass moves nodes (0–1ish).
   double get correctionFactor => _correctionFactor;
 
   set iterations(int value) {
@@ -137,6 +165,12 @@ class SpringEmbedderGraphBuilder extends ForceDirectedGraphBuilder {
     parametersChanged();
   }
 
+  /// Creates a [SpringEmbedderGraphBuilder].
+  ///
+  /// [iterations] is the number of force-simulation steps (default 800).
+  /// [repulsion] must be greater than [attraction] when both are set.
+  /// [correctionIterations]/[correctionFactor] enable a post-pass that
+  /// improves edge-length accuracy at some cost to the organic layout.
   SpringEmbedderGraphBuilder({
     int iterations = 800,
     double? repulsion,
@@ -213,14 +247,20 @@ class SpringEmbedderGraphBuilder extends ForceDirectedGraphBuilder {
   int? get totalStep => iterations + correctionIterations;
 }
 
+/// Arranges nodes into horizontal levels sorted by connectivity (most
+/// connected nodes on top), with a slight vertical zigzag for readability.
+///
+/// This is a static layered layout — edges influence ordering only through
+/// node degree, not through force simulation.
 class HierarchicalGraphBuilder extends ForceDirectedGraphBuilder {
-  /// Horizontal spacing between nodes in the same level
+  /// Horizontal spacing between nodes in the same level.
   final double horizontalSpacing;
 
-  /// Vertical spacing between hierarchy levels
+  /// Vertical spacing between hierarchy levels.
   final double verticalSpacing;
 
-  /// Maximum number of nodes per level
+  /// Reserved for future use; levels are currently sized automatically as
+  /// `round(sqrt(nodeCount))`.
   final int? maxNodesPerLevel;
 
   HierarchicalGraphBuilder({
@@ -242,11 +282,17 @@ class HierarchicalGraphBuilder extends ForceDirectedGraphBuilder {
     // Convert list to ForceGraphNodeData-like map (id + edges)
     final nodeList = nodes.toList();
 
-    // Compute degree of each node
-    final degreeMap = <String, int>{};
+    // Compute total degree (both outgoing and incoming) of each node.
+    final degreeMap = <String, int>{for (final node in nodeList) node.id: 0};
     for (final node in nodeList) {
-      final edges = node['edges'] as List;
-      degreeMap[node['id']] = edges.length;
+      for (final edge in node.edges) {
+        if (degreeMap.containsKey(edge.source)) {
+          degreeMap[edge.source] = degreeMap[edge.source]! + 1;
+        }
+        if (edge.target != edge.source && degreeMap.containsKey(edge.target)) {
+          degreeMap[edge.target] = degreeMap[edge.target]! + 1;
+        }
+      }
     }
 
     // Sort nodes by degree descending (most connected first)
@@ -256,12 +302,17 @@ class HierarchicalGraphBuilder extends ForceDirectedGraphBuilder {
 
     // Determine number of levels
     int totalNodes = nodeList.length;
+    if (totalNodes == 0) {
+      _positions.clear();
+      progressCallback?.call(100);
+      return;
+    }
     int levelCount = max(1, sqrt(totalNodes).round());
 
     // Assign nodes to levels (top-heavy)
     final levels = <int, List<Map>>{};
     for (int i = 0; i < totalNodes; i++) {
-      int level = (i / (totalNodes / levelCount)).floor();
+      int level = min(levelCount - 1, (i / (totalNodes / levelCount)).floor());
       levels.putIfAbsent(level, () => []).add(nodeList[i]);
     }
 
@@ -298,7 +349,8 @@ class HierarchicalGraphBuilder extends ForceDirectedGraphBuilder {
   }
 }
 
-/// Arranges nodes in a circle or concentric circles.
+/// Places nodes evenly on a circle centered in the canvas. Graphs with more
+/// than 24 nodes use two concentric rings (inner ring gets ~35% of nodes).
 class CircularGraphBuilder extends ForceDirectedGraphBuilder {
   /// Radius of the circle in screen coordinates. If null, computed from canvas size.
   final double? radius;
@@ -345,6 +397,7 @@ class CircularGraphBuilder extends ForceDirectedGraphBuilder {
         final x = center.x + innerRadius * cos(angle);
         final y = center.y + innerRadius * sin(angle);
         _positions[nodeList[i]['id'] as String] = Point(x, y);
+        progressCallback?.call(((i + 1) / totalNodes * 100).round());
       }
 
       for (int i = 0; i < outerCount; i++) {
@@ -352,6 +405,9 @@ class CircularGraphBuilder extends ForceDirectedGraphBuilder {
         final x = center.x + outerRadius * cos(angle);
         final y = center.y + outerRadius * sin(angle);
         _positions[nodeList[innerCount + i]['id'] as String] = Point(x, y);
+        progressCallback?.call(
+          ((innerCount + i + 1) / totalNodes * 100).round(),
+        );
       }
     }
 
@@ -381,8 +437,22 @@ Map<String, Point<double>> _dartifyPoints(Map points) {
   return result;
 }
 
+/// Base class for graph layout algorithms.
+///
+/// A builder receives the raw [ForceGraphNodeData] list plus the canvas
+/// [Size] (in screen pixels) and produces a `Map<ForceGraphNodeData,
+/// Vector2>` of world-space positions via [getNodes]. Subclasses implement
+/// [$_performLayout]; the heavy variants run inside an isolate managed by
+/// [isolate].
+///
+/// Built-in implementations: [SpringEmbedderGraphBuilder] (default),
+/// [DistanceGraphBuilder], [HierarchicalGraphBuilder],
+/// [CircularGraphBuilder]. Subclass this to add custom layouts.
 abstract class ForceDirectedGraphBuilder {
   final Map<String, Point<double>> _positions = {};
+
+  /// All edges collected from the last layout input, in declaration order.
+  /// Deduplicated by edge ID.
   final List<ForceGraphEdgeData> edges = [];
   final List<ForceGraphNodeData> _nodes = [];
 
@@ -391,7 +461,13 @@ abstract class ForceDirectedGraphBuilder {
 
   double? _minDistance;
   double? _maxDistance;
+
+  /// Minimum rest distance (screen pixels) between connected nodes, derived
+  /// from edge similarity. Set automatically from node radii when not
+  /// provided explicitly.
   double get minDistance => _minDistance!;
+
+  /// Maximum rest distance (screen pixels) between connected nodes.
   double get maxDistance => _maxDistance!;
   set minDistance(double value) {
     assert(value > 0);
@@ -408,8 +484,11 @@ abstract class ForceDirectedGraphBuilder {
     parametersChanged();
   }
 
+  /// Total number of progress steps the layout will report, or `null` when
+  /// the builder does not support progress reporting.
   int? get totalStep => null;
 
+  /// Whether to print isolate/layout debug logs.
   final bool debugLogs;
 
   Size? _size;
@@ -423,6 +502,8 @@ abstract class ForceDirectedGraphBuilder {
   bool _hasExplicitMinDistance;
   bool _hasExplicitMaxDistance;
 
+  /// Creates a builder. [minDistance]/[maxDistance] optionally bound the
+  /// edge rest lengths; when omitted they are derived automatically.
   ForceDirectedGraphBuilder({
     this.debugLogs = false,
     double? minDistance,
@@ -442,10 +523,13 @@ abstract class ForceDirectedGraphBuilder {
 
   IsolateManager get isolate => _isolate ??= createIsolate();
 
+  /// Whether [minDistance] was explicitly provided (and therefore survives
+  /// [_clear]).
   bool get hasMinDistance => _minDistance != null;
 
   IsolateManager createIsolate() => throw UnimplementedError();
 
+  /// Stops the layout isolate, if running.
   FutureOr<void> stop() async {
     await _isolate?.stop();
     _isolate = null;
@@ -469,6 +553,30 @@ abstract class ForceDirectedGraphBuilder {
     return max(minDistance * 2.0, min(baseDistance, maxAllowed));
   }
 
+  void _ensureDistanceBounds(Iterable<ForceGraphNodeData> nodes, Size size) {
+    if (_minDistance == null) {
+      double maxRadius = 16.0;
+      for (final n in nodes) {
+        if (n.radius > maxRadius) maxRadius = n.radius;
+      }
+      double autoMin = max(85.0, maxRadius * 3.5);
+      if (_maxDistance != null && autoMin >= _maxDistance!) {
+        autoMin = max(1.0, _maxDistance! * 0.5);
+      }
+      _minDistance = autoMin;
+    }
+    _maxDistance ??= _calculateMaxDistance(
+      minDistance,
+      nodes.length,
+      size.width,
+      size.height,
+    );
+  }
+
+  /// Computes positions for [nodes] on a canvas of [size].
+  ///
+  /// [progressCallback] receives step indices (0..totalStep) as the layout
+  /// advances. Any previously computed positions are discarded.
   Future<void> performLayout(
     Iterable<ForceGraphNodeData> nodes,
     Size size, [
@@ -477,54 +585,53 @@ abstract class ForceDirectedGraphBuilder {
     try {
       _clear();
       _nodes.addAll(nodes);
-      if (_minDistance == null) {
-        double maxRadius = 16.0;
-        for (final n in nodes) {
-          if (n.radius > maxRadius) maxRadius = n.radius;
-        }
-        _minDistance = max(85.0, maxRadius * 3.5);
-      }
-      _maxDistance ??= _calculateMaxDistance(
-        minDistance,
-        nodes.length,
-        size.width,
-        size.height,
-      );
+      _ensureDistanceBounds(nodes, size);
 
       await $_performLayout(_nodesToMap(nodes), size, progressCallback);
       _size = size;
       _parametersChanged = false;
     } catch (e) {
       debugPrint('Error during layout: $e');
+      rethrow;
     } finally {
       await stop();
     }
   }
 
+  /// Incrementally lays out additional [nodes], preserving the positions of
+  /// nodes from previous calls when the canvas size and parameters are
+  /// unchanged. Falls back to a full [performLayout] otherwise.
   Future<void> loadMore(
     Iterable<ForceGraphNodeData> nodes,
     Size size, [
     ValueChanged<int>? progressCallback,
-  ]) {
+  ]) async {
     if (nodes.isEmpty) {
-      return Future.value();
+      return;
     }
     if (_size != size) {
       _parametersChanged = true;
     }
     if (_parametersChanged) {
-      return performLayout(nodes, size, progressCallback);
+      // Relayout everything so edges between existing and new nodes are kept.
+      return performLayout([..._nodes, ...nodes], size, progressCallback);
     }
     final positionsToPreserve = Map.of(_positions);
     _positions.clear();
     edges.clear();
     _nodes.addAll(nodes);
-    return $_performLayout(
-      _nodesToMap(nodes),
-      size,
-      progressCallback,
-      positionsToPreserve,
-    );
+    _ensureDistanceBounds(_nodes, size);
+    try {
+      await $_performLayout(
+        _nodesToMap(_nodes),
+        size,
+        progressCallback,
+        positionsToPreserve,
+      );
+      _size = size;
+    } finally {
+      await stop();
+    }
   }
 
   void _clear() {
@@ -539,6 +646,9 @@ abstract class ForceDirectedGraphBuilder {
     }
   }
 
+  /// Returns the computed positions keyed by their [ForceGraphNodeData].
+  /// Nodes missing a computed position get a deterministic pseudo-random
+  /// position near the canvas center.
   Map<ForceGraphNodeData, Vector2> getNodes() {
     final result = <ForceGraphNodeData, Vector2>{};
     final rand = Random(42);
@@ -588,13 +698,19 @@ abstract class ForceDirectedGraphBuilder {
 
   List<ForceGraphNodeDataMap> _nodesToMap(Iterable<ForceGraphNodeData> nodes) {
     final nodesJSON = <Map>[];
+    final seenEdgeIDs = <int>{};
     for (final node in nodes) {
       final edgesJSON = <Map>[];
       for (final edge in node.edges) {
-        edges.add(edge);
-        edgesJSON.add(_edgeToMap(edge));
+        // Deduplicate edges: the same pair may be declared on multiple nodes
+        // or in both directions, which would otherwise create duplicate
+        // physics joints and double-counted attraction forces.
+        if (seenEdgeIDs.add(edge.iD)) {
+          edges.add(edge);
+          edgesJSON.add(_edgeToMap(edge));
+        }
       }
-      nodesJSON.add({'id': node.iD, 'edges': edgesJSON});
+      nodesJSON.add({'id': node.iD, 'radius': node.radius, 'edges': edgesJSON});
     }
     return nodesJSON;
   }

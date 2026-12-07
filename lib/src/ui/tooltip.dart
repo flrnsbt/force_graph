@@ -1,7 +1,7 @@
 import 'dart:math' as math;
 import 'dart:ui';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// A delegate for computing the layout of a tooltip to be displayed above or
 /// below a target specified in the global coordinate system.
@@ -11,6 +11,7 @@ class _TooltipPositionDelegate extends SingleChildLayoutDelegate {
     required this.target,
     required this.offset,
     required this.preferBelow,
+    required this.margin,
   });
 
   /// The offset of the target the tooltip is positioned near in the global
@@ -25,6 +26,8 @@ class _TooltipPositionDelegate extends SingleChildLayoutDelegate {
   /// direction, the tooltip will be displayed in the opposite direction.
   final bool preferBelow;
 
+  final double margin;
+
   @override
   BoxConstraints getConstraintsForChild(BoxConstraints constraints) =>
       constraints.loosen();
@@ -37,6 +40,7 @@ class _TooltipPositionDelegate extends SingleChildLayoutDelegate {
       target: target,
       offset: offset,
       preferBelow: preferBelow,
+      margin: margin,
     );
   }
 
@@ -54,28 +58,29 @@ class _TooltipPositionDelegate extends SingleChildLayoutDelegate {
     final bool fitsAbove = target.dy - offset.dy - childSize.height >= margin;
     final bool fitsNone = !fitsAbove && !fitsBelow;
     final bool tooltipBelow = fitsAbove == fitsBelow ? preferBelow : fitsBelow;
+    final double maxTop = math.max(
+      margin,
+      size.height - childSize.height - margin,
+    );
     final double y;
     if (tooltipBelow) {
       if (fitsNone) {
-        y = math.min(
-          target.dy + offset.dy,
-          size.height - childSize.height - margin,
-        );
+        y = clampDouble(target.dy + offset.dy, margin, maxTop);
       } else {
-        y = math.min(target.dy + offset.dy, size.height - margin);
+        y = clampDouble(target.dy + offset.dy, margin, size.height - margin);
       }
     } else {
-      y = math.max(target.dy - offset.dy - childSize.height, margin);
+      y = clampDouble(target.dy - offset.dy - childSize.height, margin, maxTop);
     }
 
     // HORIZONTAL DIRECTION
-    final double flexibleSpace = size.width - childSize.width - offset.dx;
-    final double x = flexibleSpace <= 2 * margin
-        ? flexibleSpace / 2.0
+    final double maxLeft = size.width - childSize.width;
+    final double x = maxLeft <= 2 * margin
+        ? maxLeft / 2.0
         : clampDouble(
             target.dx + offset.dx - childSize.width / 2,
             margin,
-            flexibleSpace - margin,
+            maxLeft - margin,
           );
     return Offset(x, y);
   }
@@ -84,11 +89,18 @@ class _TooltipPositionDelegate extends SingleChildLayoutDelegate {
   bool shouldRelayout(_TooltipPositionDelegate oldDelegate) {
     return target != oldDelegate.target ||
         offset != oldDelegate.offset ||
-        preferBelow != oldDelegate.preferBelow;
+        preferBelow != oldDelegate.preferBelow ||
+        margin != oldDelegate.margin;
   }
 }
 
+/// Positions [child] near [target] (in the parent's coordinate space),
+/// flipping above/below based on available space.
+///
+/// Used internally by [ForceGraphWidget] for node/edge/context-menu
+/// overlays; exposed publicly for custom overlays.
 class TooltipPositionedWidget extends StatelessWidget {
+  /// Creates a [TooltipPositionedWidget].
   const TooltipPositionedWidget({
     super.key,
     required this.child,
@@ -97,10 +109,21 @@ class TooltipPositionedWidget extends StatelessWidget {
     this.preferBelow = true,
     this.margin = 10.0,
   });
+
+  /// The widget to position.
   final Widget child;
+
+  /// Anchor point in the parent's coordinate space.
   final Offset target;
+
+  /// Additional offset applied to [target] before positioning.
   final Offset offset;
+
+  /// Whether to prefer placing the child below [target] when both directions
+  /// fit.
   final bool preferBelow;
+
+  /// Minimum distance kept from the parent's edges.
   final double margin;
 
   @override
@@ -110,6 +133,7 @@ class TooltipPositionedWidget extends StatelessWidget {
         target: target,
         offset: offset,
         preferBelow: preferBelow,
+        margin: margin,
       ),
       child: child,
     );

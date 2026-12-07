@@ -1,3 +1,24 @@
+## 0.7.0
+
+### New Features
+
+- **Spring Embedder layout rewrite**: Reworked the Fruchterman–Reingold simulation with degree-aware edge attraction, connected-node repulsion falloff, temperature-scaled force limits, and exponential cooling for more stable, better-spread layouts.
+- **Deterministic layouts**: The spring embedder now seeds its RNG (`Random(42)`), so identical inputs produce identical layouts — useful for tests, screenshots, and reproducible demos.
+- **Documentation overhaul**: README rewritten with a feature list, per-algorithm screenshots (`docs/screenshots/`), usage examples, and a live demo link.
+- **Screenshot tooling**: Added `example/lib/screenshot_main.dart` for capturing layout screenshots used in the docs.
+
+### Improvements
+
+- **API documentation**: Added dartdoc comments across the public API — `ForceGraphController`, node/edge data classes, custom painter typedefs, and all graph builders.
+- **Dependency constraints relaxed**: `forge2d` widened to `>=0.10.0 <0.15.0` and `isolate_manager` to `>=5.0.0`; added `material_ui` for widget imports.
+- **Web isolate workers regenerated**: `web/performSpringEmbedderLayoutIsolate.js` and `web/performDistanceLayoutIsolate.js` rebuilt via `isolate_manager_generator` to match the updated layout code.
+- **Package metadata**: Updated `pubspec.yaml` description and topics for pub.dev discoverability.
+- **Layout overlap regression test**: Added `example/test/layout_overlap_test.dart` asserting spring-embedder layouts leave no overlapping nodes.
+
+### Bug Fixes
+
+- **Distance layout edge lookup**: The distance solver no longer considers the edge currently being resolved when searching for a second adjacent edge, and uses identity comparison — fixing incorrect distance constraints on multi-edge paths.
+
 ## 0.6.0
 
 ### New Features

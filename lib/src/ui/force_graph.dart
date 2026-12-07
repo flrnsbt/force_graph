@@ -1,13 +1,29 @@
 import 'dart:async';
 import 'dart:ui';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:force_graph/src/controller.dart';
 import 'package:force_graph/src/ui/control_bar.dart';
 import 'package:force_graph/src/ui/tooltip.dart';
 import 'package:forge2d/forge2d.dart';
 
+/// The interactive force-directed graph widget.
+///
+/// Renders the [controller]'s physics world: drag nodes to move them,
+/// drag on empty space to box-select, scroll to zoom, pan with two fingers
+/// or Ctrl/Cmd+drag, and right-click for context menus/edge tooltips.
+///
+/// All data flows through [controller]; the widget is stateless with respect
+/// to graph content and only manages overlay UI (tooltips, control bar,
+/// selection rectangle, loading/error states).
 class ForceGraphWidget extends StatefulWidget {
+  /// Creates a [ForceGraphWidget].
+  ///
+  /// [controller] is required. [nodeTooltipBuilder]/[edgeTooltipBuilder]
+  /// render hover tooltips; [contextMenuBuilder]/[nodeContextMenuBuilder]
+  /// render secondary-tap (right-click) menus; [customControlBarBuilder]
+  /// replaces the built-in [ControlBar]; [loadingBuilder]/[errorBuilder]
+  /// customize the loading and error overlays.
   const ForceGraphWidget({
     super.key,
     required this.controller,
@@ -34,9 +50,18 @@ class ForceGraphWidget extends StatefulWidget {
     Widget Function(BuildContext context, Object error)? errorBuilder,
     this.loadingBuilder = _kDefaultLoadingBuilder,
   }) : errorBuilder = errorBuilder ?? _kDefaultErrorBuilder;
+
+  /// Fill color of the box-selection rectangle overlay.
   final Color? selectionOverlayColor;
+
+  /// The graph controller driving physics, layout, selection and viewport.
   final ForceGraphController controller;
+
+  /// Whether to show the built-in zoom/pan/recenter control bar.
   final bool showControlBar;
+
+  /// Builds the context menu shown on secondary tap over empty canvas.
+  /// [position] is in screen coordinates; call [dismiss] to close the menu.
   final Widget Function(
     BuildContext context,
     ForceGraphController controller,
@@ -44,6 +69,8 @@ class ForceGraphWidget extends StatefulWidget {
     VoidCallback dismiss,
   )?
   contextMenuBuilder;
+
+  /// Builds the context menu shown on secondary tap over a node.
   final Widget Function(
     BuildContext context,
     ForceGraphController controller,
@@ -52,17 +79,42 @@ class ForceGraphWidget extends StatefulWidget {
     VoidCallback dismiss,
   )?
   nodeContextMenuBuilder;
+
+  /// Builds the tooltip shown when hovering a node.
   final Widget Function(BuildContext context, ForceGraphNode node)?
   nodeTooltipBuilder;
+
+  /// Transforms a tooltip anchor position before display (e.g. to offset
+  /// for device insets).
   final Offset Function(Offset position)? offsetCorrection;
+
+  /// Builds the tooltip shown when hovering an edge.
   final Widget Function(BuildContext context, ForceGraphEdge edge)?
   edgeTooltipBuilder;
+
+  /// Replaces the built-in [ControlBar] with a custom widget.
   final Widget Function(BuildContext context, ForceGraphController controller)?
   customControlBarBuilder;
+
+  /// Vertical distance between a node and its tooltip.
   final double nodeTooltipSpacing;
+
+  /// Vertical distance between the pointer and an edge tooltip.
   final double edgeTooltipSpacing;
+
+  /// Optional [FocusNode] for keyboard control (arrow keys pan, Ctrl/Cmd +
+  /// arrows zoom). Created internally when omitted.
   final FocusNode? focusNode;
+
+  /// Called with the list of selected nodes whenever the selection changes.
   final void Function(List<ForceGraphNode>)? onSelectionChanged;
+
+  /// Called on secondary tap over a node, in addition to
+  /// [nodeContextMenuBuilder].
+  final void Function(ForceGraphNode, Offset)? onSecondaryTappedNode;
+
+  /// Builds the loading overlay. Receives the current progress step, total
+  /// steps and fractional progress (any may be `null`).
   final Widget Function(
     BuildContext context,
     int? progressStep,
@@ -70,15 +122,33 @@ class ForceGraphWidget extends StatefulWidget {
     double? progress,
   )?
   loadingBuilder;
+
+  /// Axis of the control bar. Defaults to horizontal on tall screens and
+  /// vertical on wide screens.
   final Axis? controlBarDirection;
+
+  /// Alignment of the control bar within the widget.
   final Alignment? controlBarAlignment;
+
+  /// Padding around the control bar.
   final EdgeInsets controlBarSpacing;
+
+  /// Background color of the control bar.
   final Color? defaultControlBarBackgroundColor;
+
+  /// Foreground (icon) color of the control bar.
   final Color? defaultControlBarForegroundColor;
+
+  /// Whether the control bar slides out of view when idle. Defaults to true
+  /// on small screens.
   final bool? defaultControlBarAutoHide;
+
+  /// Whether the control bar dims when the pointer leaves it.
   final bool defaultControlBarOpacityChangesEnabled;
+
+  /// Builds the error overlay shown when [ForceGraphController.error] is
+  /// non-null after a failed load.
   final Widget Function(BuildContext context, Object error) errorBuilder;
-  final void Function(ForceGraphNode, Offset)? onSecondaryTappedNode;
 
   static Widget _kDefaultLoadingBuilder(
     BuildContext context,
@@ -208,11 +278,13 @@ class _GraphPhysicsViewState extends State<ForceGraphWidget>
   }
 
   void _onSecondaryTap(Offset offset) {
-    if (_secondaryTapPosition != offset || _secondaryTappedNode != null) {
-      _secondaryTapPosition = offset;
-      _secondaryTappedNode = null;
-      if (mounted) {
-        setState(() {});
+    if (widget.contextMenuBuilder != null) {
+      if (_secondaryTapPosition != offset || _secondaryTappedNode != null) {
+        _secondaryTapPosition = offset;
+        _secondaryTappedNode = null;
+        if (mounted) {
+          setState(() {});
+        }
       }
     }
   }
@@ -272,7 +344,7 @@ class _GraphPhysicsViewState extends State<ForceGraphWidget>
       ),
     );
     final bool isLoading = widget.controller.isLoading;
-    final bool enableInput = isReady || isLoading || hasError;
+    final bool enableInput = isReady;
 
     child = Focus(
       focusNode: _focusNode,
@@ -474,7 +546,6 @@ class _GraphPhysicsViewState extends State<ForceGraphWidget>
         child: MouseRegion(
           onEnter: (_) {
             _cancelExitTimer();
-            _notifyHoverTooltip(offset!);
             _overTooltip = true;
           },
           onExit: (_) {
@@ -500,8 +571,6 @@ class _GraphPhysicsViewState extends State<ForceGraphWidget>
         child: MouseRegion(
           onEnter: (_) {
             _cancelExitTimer();
-            _notifyHoverTooltip(position);
-
             _overTooltip = true;
           },
           onExit: (_) {
@@ -516,10 +585,6 @@ class _GraphPhysicsViewState extends State<ForceGraphWidget>
       );
     }
     return const SizedBox.shrink();
-  }
-
-  void _notifyHoverTooltip(Offset position) {
-    widget.controller.updateHover(position);
   }
 }
 

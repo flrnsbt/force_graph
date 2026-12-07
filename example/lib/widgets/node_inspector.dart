@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:force_graph/force_graph.dart';
 
 /// Inspector panel that shows details for multiple selected nodes.
@@ -283,8 +283,9 @@ class _NodesInspectorPanelState extends State<NodesInspectorPanel> {
                       Expanded(
                         child: OutlinedButton.icon(
                           onPressed: () {
-                            node.togglePinned();
-                            (context as Element).markNeedsBuild();
+                            setState(() {
+                              node.togglePinned();
+                            });
                           },
                           icon: Icon(
                             node.isPinned

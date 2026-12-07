@@ -11,7 +11,8 @@ List<Point<double>> _circleIntersections(Point a, num r1, Point b, num r2) {
   if (d > r1 + r2 || d < (r1 - r2).abs() || d == 0) return [];
 
   final aPart = (r1 * r1 - r2 * r2 + d * d) / (2 * d);
-  final h = sqrt(r1 * r1 - aPart * aPart);
+  final hSq = max(0.0, r1 * r1 - aPart * aPart);
+  final h = sqrt(hSq);
   final xm = a.x + aPart * dx / d;
   final ym = a.y + aPart * dy / d;
   final rx = -dy * (h / d);
@@ -41,12 +42,18 @@ void performDistanceLayoutIsolate(dynamic input) {
       final tolerance = (unwrappedInput['tolerance'] as num).toDouble();
       final preserved = unwrappedInput['positionsToPreserve'] as Map?;
 
-      if (preserved case final Map<String, dynamic> preservedMap) {
-        for (final entry in preservedMap.entries) {
+      if (preserved != null) {
+        for (final entry in preserved.entries) {
           final id = entry.key;
           final pos = entry.value;
-          if (pos case {'x': final num x, 'y': final num y}) {
-            positions[id] = Point<double>(x.toDouble(), y.toDouble());
+          if (id is String &&
+              pos is Map &&
+              pos['x'] is num &&
+              pos['y'] is num) {
+            positions[id] = Point<double>(
+              (pos['x'] as num).toDouble(),
+              (pos['y'] as num).toDouble(),
+            );
           }
         }
       }
@@ -56,20 +63,31 @@ void performDistanceLayoutIsolate(dynamic input) {
           final node = ForceGraphNodeDataMap.from(n);
 
           for (final edge in node.edges) {
-            edges.add(edge);
+            if (edge.source != edge.target) {
+              edges.add(edge);
+            }
           }
         }
       }
 
       final placed = positions.keys.toSet();
 
-      if (edges.isNotEmpty) {
+      while (edges.isNotEmpty) {
         final first = edges.removeAt(0);
-        if (!positions.containsKey(first.source)) {
-          positions[first.source] = const Point(0, 0);
-        }
-        if (!positions.containsKey(first.target)) {
-          positions[first.target] = Point(first.distance, 0);
+        if (!positions.containsKey(first.source) &&
+            !positions.containsKey(first.target)) {
+          final startX = positions.isEmpty
+              ? 0.0
+              : positions.values.map((p) => p.x).reduce(max) +
+                    minDistance * 2.0;
+          positions[first.source] = Point(startX, 0.0);
+          positions[first.target] = Point(startX + first.distance, 0.0);
+        } else if (!positions.containsKey(first.source)) {
+          final tPos = positions[first.target]!;
+          positions[first.source] = Point(tPos.x + first.distance, tPos.y);
+        } else if (!positions.containsKey(first.target)) {
+          final sPos = positions[first.source]!;
+          positions[first.target] = Point(sPos.x + first.distance, sPos.y);
         }
         placed.addAll([first.source, first.target]);
 
@@ -102,13 +120,15 @@ void performDistanceLayoutIsolate(dynamic input) {
 
               final otherEdge = edges.firstWhere(
                 (e) =>
-                    (e.source == unknownId &&
-                        positions.containsKey(e.target)) ||
-                    (e.target == unknownId && positions.containsKey(e.source)),
+                    !identical(e, edge) &&
+                    ((e.source == unknownId &&
+                            positions.containsKey(e.target)) ||
+                        (e.target == unknownId &&
+                            positions.containsKey(e.source))),
                 orElse: () => edge,
               );
 
-              final hasSecond = otherEdge != edge;
+              final hasSecond = !identical(otherEdge, edge);
 
               if (hasSecond) {
                 final known2Id = otherEdge.source == unknownId
@@ -143,9 +163,11 @@ void performDistanceLayoutIsolate(dynamic input) {
 
                 if ((knownPos.distanceTo(known2Pos) - (dist + dist2)).abs() <
                     tolerance) {
+                  final total = dist + dist2;
+                  final t = total > 0 ? dist / total : 0.5;
                   final fallback = Point(
-                    (knownPos.x + known2Pos.x) / 2,
-                    (knownPos.y + known2Pos.y) / 2,
+                    knownPos.x + (known2Pos.x - knownPos.x) * t,
+                    knownPos.y + (known2Pos.y - knownPos.y) * t,
                   );
                   positions[unknownId] = fallback;
                   placed.add(unknownId);
