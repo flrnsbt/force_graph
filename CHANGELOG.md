@@ -1,3 +1,7 @@
+## 0.7.1
+
+- Readjusted too large package dependencies constraints 
+
 ## 0.7.0
 
 ### New Features
